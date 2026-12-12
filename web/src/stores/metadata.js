@@ -127,6 +127,26 @@ export function createMetadataStore(options = {}) {
       };
     },
 
+    // Like applyResolvedMetadata, but only for the details the person took.
+    // `values` is { field: value }, `sources` is { field: { source, confidence } }.
+    applyChosenMetadata(book, { values = {}, sources = {}, takeCover = false } = {}) {
+      const cover = takeCover ? state.selectedCover : null;
+      const metadata = { ...values, ...(cover?.url ? { coverUrl: cover.url } : {}) };
+      return {
+        ...book,
+        ...metadata,
+        metadata,
+        selectedCover: cover || book?.selectedCover || null,
+        metadataProvenance: {
+          ...(book?.metadataProvenance || {}),
+          ...sources,
+          ...(cover ? { coverUrl: { source: cover.source, confidence: cover.confidence } } : {}),
+        },
+        metadataDecisions: (state.result?.decisions || []).filter(decision => decision.field in values),
+        metadataConflicts: state.result?.conflicts || [],
+      };
+    },
+
     clear() {
       requestSequence += 1;
       activeController?.abort();

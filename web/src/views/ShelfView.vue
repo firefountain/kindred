@@ -1,0 +1,136 @@
+<script setup>
+import { computed, ref } from 'vue';
+import { KBookCover, KButton, KEmptyState, KPairMark } from '@kindred/ui';
+import { authorsLine, isMissingDetails, isOnKindle, plural } from '../library/books.js';
+
+const props = defineProps({
+  items: { type: Array, required: true },
+  search: { type: Function, required: true },
+  searching: Boolean,
+  picked: { type: Array, required: true },
+  sendingId: { type: String, default: '' },
+  failedId: { type: String, default: '' },
+  kindleLibrary: { type: Object, default: null },
+  kindleItems: { type: Array, required: true },
+  kindleStatus: { type: String, required: true },
+  adding: Boolean,
+  importing: Boolean,
+  enriching: Boolean,
+  enrichmentJob: { type: Object, default: null },
+});
+const emit = defineEmits(['open', 'update:picked', 'send', 'add', 'import-goodreads', 'fill', 'store']);
+
+const addInput = ref(null);
+const goodreadsInput = ref(null);
+const filter = ref('all');
+const filters = [
+  { id: 'all', label: 'All', test: () => true },
+  { id: 'off', label: 'Not on Kindle', test: item => !isOnKindle(item) },
+  { id: 'missing', label: 'Missing details', test: isMissingDetails },
+];
+const shown = computed(() => props.items.filter(filters.find(entry => entry.id === filter.value).test).filter(props.search));
+const pickedBooks = computed(() => props.items.filter(item => props.picked.includes(item.id)));
+const sending = computed(() => Boolean(props.sendingId));
+// The drawn Kindle has room for twenty covers; the rest are counted.
+const onDevice = computed(() => props.kindleItems.slice(0, Math.max(0, 20 - pickedBooks.value.length)));
+const notDrawn = computed(() => props.kindleItems.length - onDevice.value.length);
+
+function toggle(item) {
+  if (isOnKindle(item)) return emit('open', item);
+  if (sending.value) return;
+  emit('update:picked', props.picked.includes(item.id) ? props.picked.filter(id => id !== item.id) : [...props.picked, item.id]);
+}
+function where(item) {
+  if (item.id === props.sendingId) return 'Copying';
+  if (item.id === props.failedId) return 'Did not send';
+  if (isOnKindle(item)) return 'Shelf and Kindle';
+  return props.picked.includes(item.id) ? 'Ready to send' : 'Shelf only';
+}
+</script>
+
+<template>
+  <div class="split">
+    <main class="page">
+      <div class="page-head">
+        <div class="filters">
+          <h1>Shelf</h1>
+          <button v-for="entry in filters" :key="entry.id" type="button" class="filter" :aria-pressed="filter === entry.id" @click="filter = entry.id">{{ entry.label }} {{ items.filter(entry.test).length }}</button>
+        </div>
+        <div class="actions">
+          <input ref="addInput" type="file" accept=".epub,.zip" multiple hidden @change="emit('add', $event)">
+          <input ref="goodreadsInput" type="file" accept=".csv,text/csv" hidden @change="emit('import-goodreads', $event)">
+          <KButton variant="ghost" :working="importing" @click="goodreadsInput.click()">{{ importing ? 'Importing' : 'Import from Goodreads' }}</KButton>
+          <KButton :working="enriching" @click="emit('fill')">{{ enriching ? `Filling ${enrichmentJob.current} of ${enrichmentJob.total}` : 'Fill missing details' }}</KButton>
+          <KButton variant="primary" :working="adding" @click="addInput.click()">{{ adding ? 'Adding' : 'Add books' }}</KButton>
+        </div>
+      </div>
+
+      <KEmptyState v-if="!items.length" title="Your shelf is empty" description="Add EPUB files, or a ZIP of them. You can also find books in the Store.">
+        <template #actions><KButton variant="primary" @click="addInput.click()">Add books</KButton><KButton @click="emit('store')">Go to Store</KButton></template>
+      </KEmptyState>
+      <KEmptyState v-else-if="!shown.length" title="No books here" :description="searching ? 'Nothing on your shelf matches that search.' : 'Every book on your shelf is sorted.'" />
+      <ul v-else class="shelf">
+        <li v-for="item in shown" :key="item.id" :class="{ picked: picked.includes(item.id) }">
+          <button
+            type="button" class="stand"
+            :aria-pressed="isOnKindle(item) ? undefined : picked.includes(item.id)"
+            :aria-label="isOnKindle(item) ? `Open ${item.title}` : `Pick ${item.title} to send`"
+            @click="toggle(item)"
+          ><KBookCover :src="item.coverUrl" :title="item.title" :author="authorsLine(item)" /></button>
+          <div class="caption">
+            <button type="button" class="title-link k-book-title" @click="emit('open', item)"><span>{{ item.title }}</span></button>
+            <p class="k-muted">{{ authorsLine(item) || 'No author yet' }}</p>
+            <p class="where"><KPairMark shelf :kindle="isOnKindle(item)" :working="item.id === sendingId || picked.includes(item.id)" :failed="item.id === failedId" /> {{ where(item) }}</p>
+          </div>
+        </li>
+      </ul>
+    </main>
+
+    <aside class="dock" aria-labelledby="dock-title">
+      <div class="dock-head"><h2 id="dock-title">{{ kindleLibrary?.name || 'Kindle' }}</h2><span class="k-muted">{{ kindleStatus }}</span></div>
+      <div class="device" aria-hidden="true">
+        <div class="device-screen">
+          <div class="device-count"><span>On device</span><span>{{ kindleItems.length }}</span></div>
+          <div class="device-grid">
+            <span v-for="book in pickedBooks.slice(0, 20)" :key="`p-${book.id}`" class="arriving" />
+            <KBookCover v-for="book in onDevice" :key="book.id" :src="book.coverUrl" grey thumb />
+          </div>
+          <div v-if="notDrawn > 0" class="device-more">and {{ notDrawn }} more</div>
+        </div>
+      </div>
+      <template v-if="pickedBooks.length">
+        <div><strong class="dock-line">{{ plural(pickedBooks.length, 'book') }} {{ sending ? 'left to send' : 'ready to send' }}</strong><p class="k-muted">Your shelf keeps its {{ pickedBooks.length === 1 ? 'copy' : 'copies' }}.</p></div>
+        <div class="actions">
+          <KButton variant="primary" :working="sending" @click="emit('send')">{{ sending ? 'Copying' : `Send ${plural(pickedBooks.length, 'book')}` }}</KButton>
+          <KButton v-if="!sending" variant="ghost" @click="emit('update:picked', [])">Put back</KButton>
+        </div>
+      </template>
+      <div v-else><strong class="dock-line">Nothing to send</strong><p class="k-muted">Pick a cover to pull that book off the shelf.</p></div>
+    </aside>
+  </div>
+</template>
+
+<style scoped>
+.shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(164px, 50%), 1fr)); row-gap: 28px; margin: 24px -12px 0; }
+.shelf li { display: flex; flex-direction: column; min-width: 0; }
+.stand { display: flex; align-items: flex-end; height: 232px; padding: 0 12px; border: 0; border-bottom: 2px solid var(--k-ink); background: none; text-align: left; }
+.stand .k-cover { max-width: 148px; max-height: 222px; transition: transform .18s cubic-bezier(.2, .8, .2, 1); }
+.stand:hover .k-cover { filter: brightness(1.07); }
+.picked .stand .k-cover { transform: translateY(-10px); }
+.caption { padding: 10px 12px 0; font-size: 13px; }
+.caption p { margin-top: 3px; }
+.title-link { padding: 0; border: 0; background: none; text-align: left; font-size: 15px; line-height: 1.35; }
+.title-link span { margin-left: -3px; padding: 1px 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.title-link:hover { text-decoration: underline; text-underline-offset: 4px; }
+.picked .title-link span { background: var(--k-mark); color: var(--k-on-mark); }
+.caption .where { display: flex; align-items: center; gap: 7px; margin-top: 7px; }
+.device { width: 100%; max-width: 300px; padding: 14px 14px 14px 38px; border: 2px solid var(--k-ink); border-radius: var(--k-radius-device); background: var(--k-paper); }
+/* The drawn screen stays e-paper grey in the dark theme too. */
+.device-screen { min-height: 260px; padding: 12px; background: #dfe1dc; color: #161917; --k-ink: #161917; --k-mid: #565c55; --k-paper: #f3f4f1; }
+.device-count { display: flex; justify-content: space-between; padding-bottom: 10px; font-size: 12px; }
+.device-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.arriving { aspect-ratio: 2 / 3; border: 1.5px dashed var(--k-ink); border-radius: var(--k-radius-book); background: var(--k-mark); }
+.device-more { padding-top: 10px; font-size: 12px; }
+.dock-line { display: block; font-size: 17px; line-height: 1.3; }
+@media (prefers-reduced-motion: reduce) { .stand .k-cover { transition: none; } }
+</style>

@@ -1,0 +1,130 @@
+// Pure helpers shared by the screens. No Vue, no network.
+
+export const EDIT_FIELDS = [
+  'type', 'title', 'authors', 'series', 'seriesIndex', 'publisher',
+  'language', 'isbn', 'asin', 'tags', 'description',
+];
+
+const SOURCES = {
+  openLibrary: 'Open Library',
+  googleBooks: 'Google Books',
+  libraryOfCongress: 'Library of Congress',
+  crossref: 'Crossref',
+  isbndb: 'ISBNdb',
+  annasArchive: 'Anna’s Archive',
+  'annas-archive': 'Anna’s Archive',
+  manual: 'You',
+  'Kindred edit': 'You',
+  merged: 'Several sources',
+  embedded: 'From the file',
+  'embedded EPUB': 'From the file',
+};
+
+export function sourceName(source) {
+  const id = typeof source === 'object' ? source?.source : source;
+  return id ? SOURCES[id] || String(id) : '';
+}
+
+export function authorsLine(item) {
+  return (item?.authors || []).join(', ');
+}
+
+export function formatBytes(bytes) {
+  if (!bytes) return '';
+  return bytes < 1048576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+export function plural(count, word) {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+export function isFieldChanged(saved, item, field) {
+  const value = source => JSON.stringify(source?.[field] ?? '');
+  const empty = text => (text === '[]' ? '""' : text);
+  return empty(value(saved)) !== empty(value(item));
+}
+
+export function changedFields(saved, item) {
+  return EDIT_FIELDS.filter(field => isFieldChanged(saved, item, field));
+}
+
+export function isMissingDetails(item) {
+  return !item.authors?.length || !item.coverUrl || !item.description;
+}
+
+export function isOnKindle(shelfItem) {
+  return shelfItem.sync?.status === 'sent';
+}
+
+const lower = value => String(value || '').toLowerCase();
+
+// The same match the server uses when it clears the shelf's "sent" mark.
+export function isOnShelf(kindleItem, shelfItems) {
+  return shelfItems.some(item => isOnKindle(item) && lower(item.sync.filename) === lower(kindleItem.fileName));
+}
+
+// Kindle stores some books as .sdr folders, which the server refuses to delete.
+export function isKindleFolder(item) {
+  return item.sourceKind === 'kindle-package' || /\.sdr$/i.test(item.fileName || '');
+}
+
+// Books on the device worth a second look: leftovers, second copies and files
+// Kindred could not identify. Each item is listed once, under its first problem.
+export function kindleIssues(items, shelfItems = []) {
+  const issues = [];
+  const seen = new Map();
+  // A copy that came from the shelf is the one to keep, so look at it first.
+  const books = items.filter(item => item.type === 'book')
+    .sort((a, b) => Number(isOnShelf(b, shelfItems)) - Number(isOnShelf(a, shelfItems)));
+  for (const item of books) {
+    const key = [lower(item.title).trim(), lower(authorsLine(item)), item.format, item.size || 0].join('|');
+    if (/^tmp[_ ]/i.test(item.fileName || '')) {
+      issues.push({ item, kind: 'leftover', why: 'Looks like a leftover from an earlier copy.' });
+    } else if (!item.authors?.length) {
+      issues.push({ item, kind: 'unknown', why: `No author${item.coverUrl ? '' : ' or cover'} found.` });
+    } else if (seen.has(key)) {
+      issues.push({ item, kind: 'duplicate', why: `A second copy${item.size ? `, ${formatBytes(item.size)} each` : ''}.` });
+    } else {
+      seen.set(key, item);
+    }
+  }
+  return issues;
+}
+
+const COMPARE_FIELDS = [
+  ['title', 'Title'], ['subtitle', 'Subtitle'], ['authors', 'Authors'], ['series', 'Series'],
+  ['seriesIndex', 'Number'], ['isbn', 'ISBN'], ['publisher', 'Publisher'],
+  ['language', 'Language'], ['tags', 'Tags'], ['description', 'Description'],
+];
+
+const isEmpty = value => value == null || value === '' || (Array.isArray(value) && !value.length);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// One row per detail where a source disagrees with the book. The resolver
+// protects the book's own values, so the sources' answers are often among a
+// decision's rejected candidates rather than its winner.
+export function compareRows(book, result) {
+  const decisions = new Map((result?.decisions || []).map(decision => [decision.field, decision]));
+  const rows = [];
+  for (const [field, label] of COMPARE_FIELDS) {
+    const decision = decisions.get(field);
+    if (!decision) continue;
+    const answers = [decision.winner, ...(decision.rejected || [])]
+      .filter(entry => entry && entry.source !== 'manual' && !isEmpty(entry.value) && !same(entry.value, book[field]))
+      .sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
+    if (!answers.length) continue;
+    const best = answers[0];
+    rows.push({
+      field,
+      label,
+      current: book[field],
+      suggested: best.value,
+      source: best.source,
+      confidence: best.confidence || 0,
+      other: answers.find(entry => !same(entry.value, best.value)) || null,
+      // Fill gaps by default; never replace something the book already has.
+      take: isEmpty(book[field]),
+    });
+  }
+  return rows;
+}

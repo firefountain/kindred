@@ -17,7 +17,8 @@
     "fast-xml-parser": "^5.2.5",
     "multer": "^2.0.2",
     "webmtp": "0.3.3",
-    "@kindred/provider-annas-archive": "workspace:*"
+    "@kindred/provider-annas-archive": "workspace:*",
+    "@kindred/provider-publications": "workspace:*"
   },
   "version": "0.17.0"
 }

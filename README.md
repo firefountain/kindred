@@ -37,7 +37,11 @@ The app has three places:
 
 - **Shelf** — your local books (EPUB), kept under the OS application-data directory. Books come *in* here: add EPUB files or ZIPs of them, or get them from the Store. Each book is enriched with metadata on arrival. Editing a shelf book changes only your local copy.
 - **Store** — discovery only. What you take from it lands on the Shelf.
-- **Kindle** — what is on the device, as of the last scan. Books go *out* here: open a shelf book and use **Send to Kindle** (the shelf keeps its copy, and the Kindle list refreshes). Open a Kindle book and use **Remove from Kindle** to delete the file from the device. Editing a Kindle book and **Sync Calibre catalogue** write to `metadata.calibre` on the device.
+- **Kindle** — what is on the device, as of the last scan. Books go *out* here: pick covers on the Shelf and press **Send**, or open one book and use **Send to Kindle** (the shelf keeps its copy, and the Kindle list refreshes). The Kindle page lists second copies, leftovers and unidentified files first, and **Remove** deletes a file from the device. Books Amazon keeps in `.sdr` folders can only be removed on the Kindle itself. Editing a Kindle book and **Update Kindle catalogue** write to `metadata.calibre` on the device.
+
+### Design language
+
+The app is ink on grey and the books bring the colour. Colours, type and shapes are the `--k-*` tokens in `packages/ui/src/styles.css`, which also states the rules for using them; light and dark follow the system setting. Run `pnpm --filter kindred-web design` to see the components.
 
 ## Repository
 
@@ -123,3 +127,10 @@ Probe the provider without the UI:
 ```bash
 KINDRED_ANNAS_KEY=... pnpm --filter kindred-server annas:probe "dune"
 ```
+
+## Publications
+
+The Store also builds reflowable EPUB "editions" from newspaper feeds (Público,
+Observador, ECO, RTP). Articles are extracted, images embedded, and the digest is
+saved to Library › Periodicals — no PDF or conversion step needed. Anna's
+Archive `content=magazine` is still the route for back issues and magazines.

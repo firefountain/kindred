@@ -21,6 +21,10 @@ export function useLibrary(options = {}) {
   const syncing = ref(false);
   const goodreadsImporting = ref(false);
   const scanMessage = ref('');
+  // The last message that reported a failure; any newer message clears the state.
+  const failedMessage = ref('');
+  const messageFailed = computed(() => Boolean(scanMessage.value) && scanMessage.value === failedMessage.value);
+  function fail(message) { scanMessage.value = message; failedMessage.value = message; }
   const enrichmentJob = ref(null);
   // The Kindle view: what was on the device at the last scan. Kept separate
   // from the shelf (the local library on screen) so the two never mix.
@@ -60,7 +64,7 @@ export function useLibrary(options = {}) {
       activeLibraryId.value = shelves.value[0]?.id || '';
     } catch (error) {
       loadError.value = `Could not load libraries: ${error.message}`;
-      scanMessage.value = loadError.value;
+      fail(loadError.value);
       return;
     }
     await Promise.all([
@@ -84,7 +88,7 @@ export function useLibrary(options = {}) {
       kindleLibrary.value = payload.library;
       kindleItems.value = payload.items || [];
     } catch (error) {
-      scanMessage.value = error.message;
+      fail(error.message);
     }
   }
 
@@ -121,7 +125,7 @@ export function useLibrary(options = {}) {
       return payload;
     } catch (error) {
       if (request === openSequence) {
-        scanMessage.value = error.message;
+        fail(error.message);
         // Keep the picker in step with the library whose items are shown.
         if (activeLibrary.value?.id) activeLibraryId.value = activeLibrary.value.id;
       }
@@ -133,7 +137,7 @@ export function useLibrary(options = {}) {
   async function scan() {
     if (scanning.value) return;
     scanning.value = true;
-    scanMessage.value = 'Opening Kindle over MTP…';
+    scanMessage.value = 'Scanning the Kindle. Keep it awake and plugged in.';
     try {
       const payload = await api.scanKindle();
       // The scan fills the Kindle view; the shelf on screen is left alone.
@@ -141,9 +145,9 @@ export function useLibrary(options = {}) {
       kindleItems.value = payload.items || [];
       device.value = payload.device || { connected: true };
       await refreshLibraryList().catch(() => {});
-      scanMessage.value = `Kindle scanned: ${kindleItems.value.length} item${kindleItems.value.length === 1 ? '' : 's'} on the device.`;
+      scanMessage.value = `Scan finished. ${kindleItems.value.length} item${kindleItems.value.length === 1 ? '' : 's'} on the Kindle.`;
     } catch (error) {
-      scanMessage.value = error.message;
+      fail(error.message);
     } finally {
       scanning.value = false;
     }
@@ -151,7 +155,7 @@ export function useLibrary(options = {}) {
 
   async function importGoodreads(csv) {
     goodreadsImporting.value = true;
-    scanMessage.value = 'Importing Goodreads shelves and reading data…';
+    scanMessage.value = 'Importing from Goodreads.';
     const libraryId = activeLibraryId.value;
     try {
       const payload = await api.importGoodreads(libraryId, csv);
@@ -161,10 +165,10 @@ export function useLibrary(options = {}) {
         activeLibrary.value = payload.library.library;
       }
       const { matched, unmatched } = payload.summary;
-      scanMessage.value = `Goodreads imported: ${matched} matched, ${unmatched} unmatched.`;
+      scanMessage.value = `Imported from Goodreads. ${matched} matched, ${unmatched} not on your shelf.`;
       await refreshLibraryList().catch(() => {});
     } catch (error) {
-      scanMessage.value = error.message;
+      fail(error.message);
     } finally {
       goodreadsImporting.value = false;
     }
@@ -175,23 +179,23 @@ export function useLibrary(options = {}) {
     const kindleId = kindleLibrary.value?.id;
     if (!kindleId || syncing.value) return;
     syncing.value = true;
-    scanMessage.value = 'Preparing Calibre catalogue sync preview…';
+    scanMessage.value = 'Checking what would change in the Kindle catalogue.';
     try {
       const previewPayload = await api.syncPreview(kindleId);
       const preview = previewPayload.preview;
       if (!preview.changedEntries) {
-        scanMessage.value = `Nothing to sync. ${preview.skippedEntries || 0} unmatched Calibre entries.`;
+        scanMessage.value = `The Kindle catalogue is already up to date.${preview.skippedEntries ? ` ${preview.skippedEntries} could not be matched.` : ''}`;
         return;
       }
-      const approved = confirmChange(preview);
-      if (!approved) { scanMessage.value = 'Kindle metadata sync cancelled.'; return; }
-      scanMessage.value = 'Writing and verifying metadata.calibre on Kindle…';
+      const approved = await confirmChange(preview);
+      if (!approved) { scanMessage.value = 'The Kindle catalogue was not changed.'; return; }
+      scanMessage.value = 'Updating the Kindle catalogue. Keep the Kindle awake and plugged in.';
       const payload = await api.syncToKindle(kindleId);
       if (!payload.result.verified) throw new Error('The Kindle did not verify the written catalogue.');
-      scanMessage.value = `Verified ${payload.result.changedEntries} Calibre catalogue changes on Kindle. Kindle display metadata is unchanged.`;
+      scanMessage.value = `Updated and checked ${payload.result.changedEntries} entr${payload.result.changedEntries === 1 ? 'y' : 'ies'} in the Kindle catalogue. Titles shown on the Kindle itself stay the same.`;
       await refreshLibraryList().catch(() => {});
     } catch (error) {
-      scanMessage.value = error.message;
+      fail(error.message);
     } finally {
       syncing.value = false;
     }
@@ -217,7 +221,7 @@ export function useLibrary(options = {}) {
       // job failed so the UI does not show it as running indefinitely.
       stopPolling();
       enrichmentJob.value = { ...(enrichmentJob.value || { id }), status: 'failed', error: error.message };
-      scanMessage.value = error.message;
+      fail(error.message);
     }
   }
 
@@ -228,7 +232,7 @@ export function useLibrary(options = {}) {
       enrichmentJob.value = payload.job;
       pollJob(payload.job.id);
     } catch (error) {
-      scanMessage.value = error.message;
+      fail(error.message);
     }
   }
 
@@ -236,7 +240,7 @@ export function useLibrary(options = {}) {
 
   return {
     libraries, shelves, activeLibraryId, activeLibrary, items, device, kindleLibrary, kindleItems,
-    loading, scanning, loadError, syncing, goodreadsImporting, scanMessage, enrichmentJob, enriching,
+    loading, scanning, loadError, syncing, goodreadsImporting, scanMessage, messageFailed, fail, enrichmentJob, enriching,
     clone, applyLibraryPayload, applyKindlePayload, replaceItem, replaceKindleItem,
     loadLibraries, refreshLibraryList, open, scan, loadKindle,
     importGoodreads, syncToKindle, enrichMissing,

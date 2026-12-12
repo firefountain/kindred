@@ -17,7 +17,8 @@ function absolute(value, baseUrl) {
 }
 
 function parseSize(value = '') {
-  const match = String(value).match(/(\d+(?:\.\d+)?)\s*(B|KB|MB|GB)/i);
+  // Whole words only: an md5 such as "...c3b5..." is not "3 B".
+  const match = String(value).match(/\b(\d+(?:\.\d+)?)\s*(B|KB|MB|GB)\b/i);
   if (!match) return null;
   const unit = match[2].toUpperCase();
   const factor = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }[unit];
@@ -32,6 +33,24 @@ function parseFormat(value = '') {
 function parseYear(value = '') {
   const match = String(value).match(/\b(1[5-9]\d{2}|20\d{2})\b/);
   return match ? Number(match[1]) : null;
+}
+
+// The author link is marked only by its icon. Semicolons separate people; a
+// comma may sit inside one name ("Wells, H. G."), so it never splits.
+function parseAuthors(block) {
+  const link = block.match(/<a\b[^>]*>\s*<span[^>]*mdi--user-edit[^>]*><\/span>([\s\S]*?)<\/a>/i);
+  return stripTags(link?.[1])
+    .replace(/\s*\[[^\]]*\]\s*$/, '') // the same names again, as catalogued
+    .split(';')
+    .map(name => name.replace(/\s*\([^)]*\)/g, '').replace(/,\s*\d{4}\s*-\s*(?:\d{4})?\s*$/, '').trim())
+    .filter(Boolean);
+}
+
+// Reads the visible line "EPUB · 0.7MB · 2015". Scanning the whole record
+// instead picks up sizes and years from ids, scripts and titles.
+function parseDetails(block) {
+  const line = block.match(/\b(epub|pdf|mobi|azw3?|fb2|djvu|cbz|cbr|txt)\s*·\s*([\d.]+\s*[KMG]?B)\b(?:\s*·\s*(\d{4})\b)?/i);
+  return { format: line?.[1].toLowerCase() || '', size: parseSize(line?.[2]), year: line?.[3] ? Number(line[3]) : null };
 }
 
 function firstAttr(block, attribute) {
@@ -52,7 +71,7 @@ export function parseAnnasResults(html, baseUrl) {
 
     let next = index + 1;
     while (next < occurrences.length && occurrences[next][0].slice('/md5/'.length).toLowerCase() === md5) next += 1;
-    const end = occurrences[next]?.index ?? Math.min(text.length, occurrence.index + 800);
+    const end = occurrences[next]?.index ?? Math.min(text.length, occurrence.index + 6000);
     const block = text.slice(Math.max(0, occurrence.index - 500), end);
     const ownAnchor = new RegExp(`<a\\b[^>]*href=["']/md5/${md5}["'][^>]*>([\\s\\S]*?)<\\/a>`, 'i');
     const titled = block.match(ownAnchor)?.[1];
@@ -62,10 +81,10 @@ export function parseAnnasResults(html, baseUrl) {
     const title = stripTags(titled || '') || stripTags(block.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i)?.[1] || '') || fallbackTitle || '';
     if (!title) return;
 
-    const authorBlock = block.match(/<(?:span|div|a)\b[^>]*class=["'][^"']*(?:author|byline)[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div|a)>/i);
-    const authors = authorBlock
-      ? stripTags(authorBlock[1]).split(/\s*(?:;|,|\band\b)\s*/).map(value => value.trim()).filter(Boolean)
-      : [];
+    // Start at this book's own link: `block` also holds the tail of the one before.
+    const own = text.slice(occurrence.index, end);
+    const authors = parseAuthors(own);
+    const details = parseDetails(own);
     const coverUrl = absolute(firstAttr(block, 'src'), baseUrl);
 
     results.push({
@@ -73,10 +92,10 @@ export function parseAnnasResults(html, baseUrl) {
       md5,
       title,
       authors,
-      year: parseYear(block),
+      year: details.year,
       language: stripTags(block.match(/<span[^>]*class=["'][^"']*language[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)?.[1] || ''),
-      size: parseSize(block),
-      format: parseFormat(block) || 'epub',
+      size: details.size,
+      format: details.format || parseFormat(block) || 'epub',
       coverUrl,
       sourceUrl: absolute(`/md5/${md5}`, baseUrl),
     });

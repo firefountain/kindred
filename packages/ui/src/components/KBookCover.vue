@@ -1,37 +1,39 @@
 <script setup>
-import { BookOpen } from 'lucide-vue-next';
+import { ref, watch } from 'vue';
 
-defineProps({
+// `grey` is for books seen on the Kindle. `thumb` drops the words from the
+// fallback, for covers too small to read.
+const props = defineProps({
   src: String,
-  alt: { type: String, default: '' },
   title: String,
   author: String,
-  size: { type: String, default: 'md' },
+  grey: Boolean,
+  thumb: Boolean,
 });
+const failed = ref(false);
+watch(() => props.src, () => { failed.value = false; });
+// Open Library answers a missing cover with a 1x1 image instead of an error.
+function check(event) { if (event.target.naturalWidth < 2) failed.value = true; }
 </script>
 
 <template>
-  <div :class="['k-cover', `k-cover--${size}`]">
-    <img v-if="src" :src="src" :alt="alt || title" loading="lazy">
-    <div v-else class="k-cover__fallback">
-      <BookOpen :size="22" />
-      <strong>{{ title || 'Untitled' }}</strong>
-      <span>{{ author || 'Unknown author' }}</span>
-    </div>
-  </div>
+  <span :class="['k-cover', { 'is-grey': grey, 'is-thumb': thumb, 'is-blank': !src || failed }]">
+    <img v-if="src && !failed" :src="src" alt="" loading="lazy" @load="check" @error="failed = true">
+    <template v-else-if="!thumb">
+      <span class="k-cover__title">{{ title || 'Untitled' }}</span>
+      <span class="k-cover__author">{{ author || 'Unknown author' }}</span>
+    </template>
+  </span>
 </template>
 
 <style scoped>
-.k-cover {
-  overflow: hidden; flex: 0 0 auto; aspect-ratio: 2 / 3; border-radius: 7px;
-  background: linear-gradient(145deg, #37372f, #1f1f1b); border: 1px solid var(--k-border);
-  box-shadow: 0 8px 22px rgba(0,0,0,.28);
-}
-.k-cover--sm { width: 44px; }
-.k-cover--md { width: 72px; }
-.k-cover--lg { width: 118px; }
-img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.k-cover__fallback { height: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: 5px; padding: 10px; }
-strong { font-size: 10px; line-height: 1.2; }
-span { color: var(--k-text-muted); font-size: 8px; }
+.k-cover { display: block; width: 100%; overflow: hidden; border-radius: var(--k-radius-book); }
+.k-cover img { display: block; width: 100%; max-height: inherit; object-fit: cover; }
+.is-grey { filter: grayscale(1); }
+.is-blank { aspect-ratio: 2 / 3; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; padding: .8em .7em .7em .9em; border: 1.5px solid var(--k-ink); background: var(--k-paper); text-align: left; }
+.is-thumb { aspect-ratio: 2 / 3; padding: 0; }
+.is-thumb img { height: 100%; }
+.is-thumb.is-blank { border: 1.5px dashed var(--k-mid); background: none; }
+.k-cover__title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 6; font: 600 1.25em/1.1 var(--k-font-book); overflow-wrap: anywhere; }
+.k-cover__author { font-size: max(12px, .8em); line-height: 1.2; }
 </style>

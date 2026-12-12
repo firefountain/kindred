@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { createAnnasProvider } from '@kindred/provider-annas-archive';
+import { createPublicationsProvider } from '@kindred/provider-publications';
 import { createLocalStore } from './localStore.js';
 import { prepareReviewedBook } from './importPreparation.js';
 import { uploadBookToKindle } from './kindleMtp.js';
@@ -42,6 +43,7 @@ export function createStoreRouter(options = {}) {
   if (!dataDir || !store) throw new Error('dataDir and store are required');
 
   const local = options.local || createLocalStore(store, { dataDir, fetchImage });
+  const publications = options.publications || createPublicationsProvider();
   const lock = options.lock || (task => task());
   const upload = options.upload || uploadBookToKindle;
   const jobs = new Map();
@@ -167,6 +169,30 @@ export function createStoreRouter(options = {}) {
   router.get('/downloads', (_req, res) => {
     pruneJobs();
     return res.json({ downloads: [...jobs.values()].map(publicJob).reverse() });
+  });
+
+  router.get('/publications', (_req, res) => {
+    return res.json({ publications: publications.list() });
+  });
+
+  router.post('/publications/:id/build', async (req, res) => {
+    try {
+      const edition = await publications.build(req.params.id, { limit: req.body?.limit });
+      const md5 = crypto.createHash('md5').update(edition.buffer).digest('hex');
+      const publication = publications.list().find(item => item.id === edition.publication);
+      const result = await local.addBook({
+        buffer: edition.buffer,
+        md5,
+        fileName: edition.fileName,
+        type: 'periodical',
+        language: publication?.language || 'pt-PT',
+        publisher: publication?.name || '',
+        tags: ['news', publication?.name].filter(Boolean),
+      });
+      return res.status(201).json({ item: result.item, duplicate: result.duplicate, edition: { title: edition.title, count: edition.count } });
+    } catch (error) {
+      return res.status(502).json({ error: error.message });
+    }
   });
 
   router.delete('/items/:id', (req, res) => {

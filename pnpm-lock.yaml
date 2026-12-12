@@ -110,6 +110,15 @@ importers:
         specifier: workspace:*
         version: link:../plugin-core
 
+  packages/provider-publications:
+    dependencies:
+      adm-zip:
+        specifier: ^0.5.16
+        version: 0.5.18
+      fast-xml-parser:
+        specifier: ^5.2.5
+        version: 5.10.1
+
   packages/ui:
     dependencies:
       lucide-vue-next:
@@ -130,6 +139,9 @@ importers:
       '@kindred/provider-annas-archive':
         specifier: workspace:*
         version: link:../packages/provider-annas-archive
+      '@kindred/provider-publications':
+        specifier: workspace:*
+        version: link:../packages/provider-publications
       adm-zip:
         specifier: ^0.5.16
         version: 0.5.18

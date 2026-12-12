@@ -95,19 +95,19 @@ export function createLocalStore(store, options = {}) {
     const now = new Date().toISOString();
     let item = {
       id: input.md5 || sourceSha256.slice(0, 24),
-      type: 'book',
+      type: input.type || 'book',
       title: embedded.metadata.title || input.fileName || '',
       subtitle: '',
       authors: normalizeList(embedded.metadata.authors),
       isbn: embedded.metadata.isbn || '',
       asin: '',
-      publisher: embedded.metadata.publisher || '',
-      language: embedded.metadata.language || '',
+      publisher: embedded.metadata.publisher || input.publisher || '',
+      language: embedded.metadata.language || input.language || '',
       description: plainText(embedded.metadata.description || ''),
       coverUrl: '',
       series: embedded.metadata.series || '',
       seriesIndex: embedded.metadata.seriesIndex ?? null,
-      tags: normalizeList(embedded.metadata.subjects),
+      tags: input.tags?.length ? normalizeList(input.tags) : normalizeList(embedded.metadata.subjects),
       collections: [],
       format: 'EPUB',
       fileName: safeName(input.fileName),
@@ -121,10 +121,9 @@ export function createLocalStore(store, options = {}) {
       metadataSource: {},
     };
 
-    try {
-      item = await enrichLibraryItem(item);
-    } catch (error) {
-      item.inspectionWarning = error.message;
+    if (item.type === 'book') {
+      try { item = await enrichLibraryItem(item); }
+      catch (error) { item.inspectionWarning = error.message; }
     }
 
     const embeddedCover = embedded.cover?.bytes || null;

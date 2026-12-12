@@ -1,0 +1,142 @@
+<script setup>
+import { computed, ref, watch } from 'vue';
+import { ChevronLeft } from 'lucide-vue-next';
+import { KBookCover, KButton, KPairMark } from '@kindred/ui';
+import { authorsLine, formatBytes, isFieldChanged, isKindleFolder, plural, sourceName } from '../library/books.js';
+
+// `item` is the reactive draft owned by App and edited in place; `saved` is the
+// book as last stored, used to show what has changed.
+const props = defineProps({
+  item: { type: Object, required: true },
+  saved: { type: Object, required: true },
+  changes: { type: Number, required: true },
+  fromShelf: Boolean,
+  onShelf: Boolean,
+  onKindle: Boolean,
+  saving: Boolean,
+  finding: Boolean,
+  sending: Boolean,
+  removing: Boolean,
+});
+const emit = defineEmits(['back', 'save', 'undo', 'find', 'compare', 'send', 'remove']);
+
+const TYPES = [['book', 'Book'], ['periodical', 'Periodical'], ['dictionary', 'Dictionary'], ['document', 'Document']];
+const FIELDS = [
+  { key: 'title', label: 'Title' },
+  { key: 'authors', label: 'Authors' },
+  { key: 'series', label: 'Series' },
+  { key: 'seriesIndex', label: 'Number in series', number: true },
+  { key: 'publisher', label: 'Publisher' },
+  { key: 'language', label: 'Language' },
+  { key: 'isbn', label: 'ISBN', data: true },
+  { key: 'asin', label: 'ASIN', data: true },
+  { key: 'tags', label: 'Tags' },
+  { key: 'description', label: 'Description' },
+];
+const dirty = computed(() => props.changes > 0);
+const tagInput = ref('');
+// Authors are split on semicolons because names like "Haldeman, Joe" hold commas.
+// The text is kept apart from the list so typing a separator is not undone.
+const authorsText = ref('');
+watch(() => props.saved, () => { authorsText.value = (props.item.authors || []).join('; '); tagInput.value = ''; }, { immediate: true });
+watch(dirty, value => { if (!value) authorsText.value = (props.item.authors || []).join('; '); });
+
+function setAuthors() {
+  props.item.authors = authorsText.value.split(';').map(name => name.trim()).filter(Boolean);
+}
+function addTag() {
+  const value = tagInput.value.trim();
+  if (value) props.item.tags = [...new Set([...(props.item.tags || []), value])];
+  tagInput.value = '';
+}
+function changed(key) { return isFieldChanged(props.saved, props.item, key); }
+function source(key) {
+  if (changed(key)) return 'Changed by you';
+  const value = props.item[key];
+  if (value == null || value === '' || (Array.isArray(value) && !value.length)) return '';
+  return sourceName(props.item.metadataSource?.[key]) || 'From the file';
+}
+</script>
+
+<template>
+  <main class="column book">
+    <button type="button" class="back" @click="emit('back')"><ChevronLeft :size="17" aria-hidden="true" />{{ fromShelf ? 'Shelf' : 'Kindle' }}</button>
+    <div class="layout">
+      <div class="side">
+        <div class="stand"><KBookCover :src="item.coverUrl" :title="item.title" :author="authorsLine(item)" :grey="!fromShelf" /></div>
+        <p class="where"><KPairMark :shelf="onShelf" :kindle="onKindle" :working="sending" /> {{ sending ? 'Copying' : onShelf && onKindle ? 'Shelf and Kindle' : onShelf ? 'Shelf only' : 'Kindle only' }}</p>
+        <KButton v-if="fromShelf" :variant="onKindle ? 'secondary' : 'primary'" :working="sending" :disabled="dirty" @click="emit('send')">{{ sending ? 'Copying' : onKindle ? 'Send again' : 'Send to Kindle' }}</KButton>
+        <p v-else-if="isKindleFolder(item)" class="k-muted small">Amazon keeps this book in a folder of its own. To remove it, use the Kindle itself.</p>
+        <KButton v-else variant="danger" :working="removing" @click="emit('remove')">{{ removing ? 'Removing' : 'Remove from Kindle' }}</KButton>
+        <div class="pair">
+          <KButton :disabled="dirty || finding" @click="emit('compare')">Compare sources</KButton>
+          <KButton :working="finding" :disabled="dirty" @click="emit('find')">{{ finding ? 'Looking' : 'Find details' }}</KButton>
+        </div>
+        <p v-if="dirty" class="k-muted small">Save or undo your changes to use these.</p>
+        <p class="k-data k-muted file">{{ [item.format, formatBytes(item.size)].filter(Boolean).join(' · ') }}<br>{{ item.fileName }}</p>
+      </div>
+
+      <div class="main">
+        <h1 class="k-book-title">{{ item.title || 'Untitled' }}</h1>
+        <p class="byline k-muted">{{ authorsLine(item) || 'No author yet' }}</p>
+        <form id="book-form" @submit.prevent="emit('save')">
+          <div class="field">
+            <label for="f-type">Type</label>
+            <div class="value"><select id="f-type" v-model="item.type" class="k-input" :class="{ 'is-changed': changed('type') }"><option v-for="[id, label] in TYPES" :key="id" :value="id">{{ label }}</option></select></div>
+            <span class="source">{{ changed('type') ? 'Changed by you' : '' }}</span>
+          </div>
+          <div v-for="field in FIELDS" :key="field.key" class="field">
+            <label :for="`f-${field.key}`">{{ field.label }}</label>
+            <div class="value">
+              <template v-if="field.key === 'authors'">
+                <input id="f-authors" v-model="authorsText" class="k-input" :class="{ 'is-changed': changed('authors') }" placeholder="Not set" aria-describedby="authors-help" @input="setAuthors">
+                <p v-if="item.authors?.length > 1 || authorsText.includes(',')" id="authors-help" class="k-muted small">Put a semicolon between authors.</p>
+              </template>
+              <div v-else-if="field.key === 'tags'" class="k-input tags" :class="{ 'is-changed': changed('tags') }">
+                <span v-for="tag in item.tags" :key="tag" class="tag">{{ tag }}<button type="button" :aria-label="`Remove tag ${tag}`" @click="item.tags = item.tags.filter(value => value !== tag)">×</button></span>
+                <input id="f-tags" v-model="tagInput" placeholder="Add a tag" @keydown.enter.prevent="addTag" @blur="addTag">
+              </div>
+              <textarea v-else-if="field.key === 'description'" id="f-description" v-model="item.description" rows="6" class="k-input" :class="{ 'is-changed': changed('description') }" placeholder="Not set" />
+              <input v-else-if="field.number" :id="`f-${field.key}`" v-model.number="item[field.key]" type="number" step="0.1" class="k-input" :class="{ 'is-changed': changed(field.key) }" placeholder="Not set">
+              <input v-else :id="`f-${field.key}`" v-model="item[field.key]" class="k-input" :class="{ 'is-changed': changed(field.key), 'k-data': field.data }" placeholder="Not set">
+            </div>
+            <span class="source">{{ source(field.key) }}</span>
+          </div>
+        </form>
+      </div>
+    </div>
+  </main>
+  <div v-if="dirty || saving" class="savebar"><div>
+    <span aria-live="polite"><strong>{{ plural(changes, 'change') }} not saved.</strong> <span class="k-muted">{{ fromShelf ? 'Saving updates your shelf copy only.' : 'Saving also updates the Kindle catalogue.' }}</span></span>
+    <div class="actions"><KButton variant="ghost" :disabled="saving" @click="emit('undo')">Undo changes</KButton><KButton type="submit" form="book-form" variant="primary" :working="saving">{{ saving ? 'Saving' : 'Save' }}</KButton></div>
+  </div></div>
+</template>
+
+<style scoped>
+.book { max-width: 1180px; padding-top: 24px; }
+.layout { display: flex; flex-wrap: wrap; gap: 36px 64px; padding-top: 16px; }
+.side { flex: 1 1 280px; max-width: 320px; display: flex; flex-direction: column; gap: 20px; }
+.stand { border-bottom: 2px solid var(--k-ink); font-size: 26px; }
+.stand .k-cover { max-width: 288px; }
+.where { display: flex; align-items: center; gap: 9px; }
+.pair { display: flex; flex-wrap: wrap; gap: 10px; }
+.pair > * { flex: 1 1 auto; }
+.small { font-size: 13px; }
+.file { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.main { flex: 999 1 480px; min-width: 0; }
+.main h1 { font-size: clamp(30px, 4vw, 48px); line-height: 1.1; }
+.byline { margin: 10px 0 28px; font-size: 18px; }
+form { border-top: 2px solid var(--k-ink); }
+.field { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding: 9px 0; border-bottom: 1px solid var(--k-line); }
+.field label { flex: 0 0 124px; font-weight: 600; }
+.value { flex: 999 1 260px; min-width: 0; }
+.value .small { margin-top: 5px; }
+.source { flex: 0 0 124px; color: var(--k-mid); font-size: 13px; }
+.value .k-data { font-size: 16px; }
+.tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; }
+.tags:focus-within { outline: 2px solid var(--k-ink); outline-offset: 3px; }
+.tag { display: inline-flex; align-items: center; max-width: 100%; padding-left: 9px; border: 1px solid currentColor; border-radius: 4px; font-size: 14px; overflow-wrap: anywhere; }
+.tag button { align-self: stretch; min-width: 28px; min-height: 28px; padding: 0; border: 0; background: none; }
+.tags input { flex: 1 1 110px; min-width: 0; min-height: 30px; padding: 0 4px; border: 0; outline: 0; background: none; }
+.tags input::placeholder { color: inherit; opacity: .75; }
+</style>

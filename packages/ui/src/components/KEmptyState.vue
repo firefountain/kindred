@@ -6,18 +6,21 @@ defineProps({
 </script>
 
 <template>
-  <div class="k-empty">
-    <div class="k-empty__icon"><slot name="icon" /></div>
-    <h3>{{ title }}</h3>
+  <section class="k-empty">
+    <div class="k-empty__line" aria-hidden="true">
+      <slot name="art"><span style="width: 44px; height: 92px" /><span style="width: 38px; height: 104px" /><span style="width: 50px; height: 84px" /></slot>
+    </div>
+    <h2>{{ title }}</h2>
     <p v-if="description">{{ description }}</p>
     <div v-if="$slots.actions" class="k-empty__actions"><slot name="actions" /></div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.k-empty { display: grid; justify-items: center; padding: 54px 24px; text-align: center; }
-.k-empty__icon { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 14px; background: var(--k-bg-soft); color: var(--k-accent); }
-h3 { margin: 16px 0 0; }
-p { max-width: 420px; margin: 8px 0 0; color: var(--k-text-muted); line-height: 1.5; }
-.k-empty__actions { margin-top: 20px; }
+.k-empty { max-width: 520px; padding: 32px 0; }
+.k-empty__line { display: flex; align-items: flex-end; gap: 6px; height: 120px; border-bottom: 2px solid var(--k-ink); }
+.k-empty__line > span { border: 1.5px dashed var(--k-mid); border-bottom: 0; border-radius: 1px 3px 0 0; }
+h2 { margin-top: 18px; font-size: 19px; }
+p { max-width: 44ch; margin-top: 4px; color: var(--k-mid); }
+.k-empty__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 </style>

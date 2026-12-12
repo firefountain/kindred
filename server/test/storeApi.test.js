@@ -137,6 +137,22 @@ test('still queues downloads without a key (slow path)', async () => {
   } finally { await close(); }
 });
 
+test('builds a publication edition into the local shelf', async () => {
+  const publicationProvider = {
+    list: () => [{ id: 'publico', name: 'Público', language: 'pt-PT' }],
+    build: async () => ({ buffer: Buffer.from(epub()), fileName: 'edition.epub', title: 'Público — today', publication: 'publico', count: 3 }),
+  };
+  const { app, added } = setup({ publications: publicationProvider });
+  const { base, close } = await start(app);
+  try {
+    const response = await fetch(`${base}/api/v1/store/publications/publico/build`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const payload = await response.json();
+    assert.equal(response.status, 201);
+    assert.equal(payload.edition.count, 3);
+    assert.equal(added[0].type, 'periodical');
+  } finally { await close(); }
+});
+
 test('send prepares and uploads a shelf book', async () => {
   const { app, uploads } = setup();
   const { base, close } = await start(app);

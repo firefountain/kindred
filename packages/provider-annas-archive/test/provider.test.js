@@ -223,3 +223,18 @@ test('follows a POST 302 as GET without its body', async () => {
   assert.equal(seen[0].method, 'GET');
   assert.equal(seen[0].body, undefined);
 });
+
+test('size and year come from the visible line, not from ids, scripts or titles', () => {
+  const row = line => `<a href="/md5/cce57196c2cafde533996fdb93aab2b6">1984</a><script>var x = "2MB";</script><div>${line}</div>`;
+  const parse = line => parseAnnasResults(row(line), 'https://aa.test')[0];
+  assert.deepEqual([parse('English [en] · EPUB · 0.5MB · 2015 · Book').size, parse('English [en] · EPUB · 0.5MB · 2015 · Book').year], [524288, 2015]);
+  assert.deepEqual([parse('English [en] · EPUB · 0.5MB · Book').size, parse('English [en] · EPUB · 0.5MB · Book').year], [524288, null]);
+  assert.equal(parse('').size, null);
+});
+
+test('author names keep their commas and lose dates and repeats', () => {
+  const authors = text => parseAnnasResults(`<a href="/md5/${'a'.repeat(32)}">Title</a><a href="/search?q=x"><span class="icon-[mdi--user-edit]"></span> ${text}</a>`, 'https://aa.test')[0].authors;
+  assert.deepEqual(authors('Wells, H. G. (Herbert George), 1866-1946; Mac Adam, Alfred J.'), ['Wells, H. G.', 'Mac Adam, Alfred J.']);
+  assert.deepEqual(authors('H. G. Wells [Wells, H. G.]'), ['H. G. Wells']);
+  assert.deepEqual(parseAnnasResults(`<a href="/md5/${'b'.repeat(32)}">Title</a>`, 'https://aa.test')[0].authors, []);
+});

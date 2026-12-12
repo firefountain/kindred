@@ -118,3 +118,18 @@ test('aborted requests are not reported as transport errors', async () => {
   assert.equal(result, null);
   assert.equal(store.state.transportError, null);
 });
+
+test('applyChosenMetadata carries only the chosen details', async () => {
+  const store = createMetadataStore({ async enrich() { return metadataPayload(); } });
+  const book = { id: 'book-1', title: 'Mine', coverUrl: 'old.jpg', metadataProvenance: { title: { source: 'embedded' } } };
+  await store.enrich(book);
+
+  const kept = store.applyChosenMetadata(book, { values: { publisher: 'Crown' }, sources: { publisher: { source: 'googleBooks' } } });
+  assert.deepEqual(kept.metadata, { publisher: 'Crown' });
+  assert.equal(kept.title, 'Mine');
+  assert.equal(kept.coverUrl, 'old.jpg');
+  assert.deepEqual(Object.keys(kept.metadataProvenance), ['title', 'publisher']);
+
+  const taken = store.applyChosenMetadata(book, { takeCover: true });
+  assert.deepEqual(taken.metadata, { coverUrl: 'cover.jpg' });
+});
