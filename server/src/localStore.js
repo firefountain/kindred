@@ -26,6 +26,7 @@ export function createLocalStore(store, options = {}) {
   const dataDir = options.dataDir;
   const fetchImage = options.fetchImage;
   if (!dataDir) throw new Error('dataDir is required');
+  let shelfId = SHELF_ID;
   const booksDir = path.join(dataDir, 'local-books');
   const coversDir = path.join(dataDir, 'covers');
   fs.mkdirSync(booksDir, { recursive: true });
@@ -34,7 +35,7 @@ export function createLocalStore(store, options = {}) {
   function ensureShelf() {
     const state = store.read();
     const existing = Object.values(state.libraries || {}).find(library => library.kind === 'local');
-    if (existing) return existing;
+    if (existing) { shelfId = existing.id; return existing; }
     const now = new Date().toISOString();
     const shelf = {
       id: SHELF_ID,
@@ -47,11 +48,12 @@ export function createLocalStore(store, options = {}) {
     };
     state.libraries = { ...(state.libraries || {}), [SHELF_ID]: shelf };
     store.write(state);
+    shelfId = SHELF_ID;
     return shelf;
   }
 
   function items() {
-    return store.get(SHELF_ID)?.items || [];
+    return store.get(shelfId)?.items || [];
   }
 
   function findDuplicate({ md5, sourceSha256 }) {
@@ -170,15 +172,15 @@ export function createLocalStore(store, options = {}) {
 
     fs.renameSync(tempPath, bookPath(item));
 
-    const shelf = store.get(SHELF_ID);
-    store.updateLibrary(SHELF_ID, { items: [...(shelf?.items || []), item], lastAddedAt: now });
+    const shelf = store.get(shelfId);
+    store.updateLibrary(shelfId, { items: [...(shelf?.items || []), item], lastAddedAt: now });
     return { duplicate: false, item };
   }
 
   function removeBook(id) {
     const item = items().find(value => value.id === id);
     if (!item) return null;
-    store.updateLibrary(SHELF_ID, { items: items().filter(value => value.id !== id) });
+    store.updateLibrary(shelfId, { items: items().filter(value => value.id !== id) });
     fs.rmSync(bookPath(item), { force: true });
     fs.rmSync(coverPath(item), { force: true });
     fs.rmSync(path.join(coversDir, `${item.id}.jpg`), { force: true });
@@ -194,5 +196,5 @@ export function createLocalStore(store, options = {}) {
     return { item, buffer: fs.readFileSync(file) };
   }
 
-  return { shelfId: SHELF_ID, ensureShelf, items, addBook, removeBook, readBookFile, bookPath };
+  return { get shelfId() { return shelfId; }, ensureShelf, items, addBook, removeBook, readBookFile, bookPath };
 }

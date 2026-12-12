@@ -53,7 +53,8 @@ test('scan uses its own flag and ignores repeat clicks', async () => {
   const library = useLibrary({
     api: {
       scanKindle: () => { calls += 1; return gate.promise; },
-      listLibraries: async () => ({ libraries: [{ id: 'lib_k' }] }),
+      listLibraries: async () => ({ libraries: [{ id: 'lib_l', kind: 'local' }, { id: 'lib_k' }] }),
+      openLibrary: async id => ({ library: { id }, items: [], device: { connected: false } }),
     },
   });
   const first = library.scan();
@@ -64,5 +65,5 @@ test('scan uses its own flag and ignores repeat clicks', async () => {
   await first;
   assert.equal(calls, 1);
   assert.equal(library.scanning.value, false);
-  assert.equal(library.activeLibraryId.value, 'lib_k');
+  assert.equal(library.activeLibraryId.value, 'lib_l');
 });

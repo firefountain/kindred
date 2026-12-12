@@ -130,3 +130,16 @@ test('searchMetadataForItem ranks matching candidates', async t => {
   assert.ok(result.items[0].score >= 55);
   assert.ok(result.providers.includes('Open Library'));
 });
+
+test('metadata cache is a bounded LRU', async () => {
+  const { __metadataCacheForTests: cache } = await import('../src/enrichment.js');
+  cache.clear();
+  for (let index = 0; index < cache.max + 50; index += 1) cache.set(`k${index}`, index);
+  assert.equal(cache.size(), cache.max);
+  assert.equal(cache.get('k0'), undefined);
+  assert.equal(cache.get(`k${cache.max + 49}`), cache.max + 49);
+  assert.equal(cache.get('stale', Date.now()), undefined);
+  cache.set('old', 1, Date.now() - 31 * 60_000);
+  assert.equal(cache.get('old'), undefined);
+  cache.clear();
+});

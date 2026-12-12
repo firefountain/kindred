@@ -1,21 +1,22 @@
-import cors from 'cors';
 import express from 'express';
 import multer from 'multer';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import AdmZip from 'adm-zip';
 import { XMLParser } from 'fast-xml-parser';
-import { scanKindleMtp, syncCalibreMetadataToKindle, uploadBookToKindle } from './kindleMtp.js';
-import { createLibraryStore } from './libraryStore.js';
+import { scanKindleMtp, syncCalibreMetadataToKindle, uploadBookToKindle, safeUploadFilename } from './kindleMtp.js';
+import { createLibraryStore, isSafeId } from './libraryStore.js';
+import { createSecurityMiddleware, securityConfig } from './security.js';
 import { createMetadataRouter } from './metadataApi.js';
-import { createStoreRouter } from './storeApi.js';
+import { createStoreRouter, fetchImage } from './storeApi.js';
+import { createLocalStore } from './localStore.js';
 import { expandBookUploads, ARCHIVE_EXTENSIONS } from './archiveIntake.js';
 import { prepareReviewedBook, matchReviewedMetadata } from './importPreparation.js';
 import { plainText, enrichLibraryItem, searchMetadataForItem } from './enrichment.js';
 
-const app = express();
 const PORT = Number(process.env.PORT || 4311);
 const ROOT = path.resolve(process.cwd(), '..');
 
@@ -26,7 +27,6 @@ function defaultDataDir() {
   return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'kindred');
 }
 
-const DATA_DIR = defaultDataDir();
 const LEGACY_DATA_DIR = path.join(ROOT, 'data');
 const SUPPORTED = new Set(['.epub', '.mobi', '.azw', '.azw3', '.pdf', '.kfx']);
 // Stream uploads to disk rather than buffering up to 20 x 250MB in memory.
@@ -40,571 +40,717 @@ function uploadBytesOf(file) {
 }
 
 function cleanupUploads(files = []) {
-  for (const file of files) {
+  for (const file of files || []) {
     if (file?.path) fs.rm(file.path, { force: true }, () => {});
   }
 }
 
-app.use(cors());
-app.use(express.json({ limit: '2mb' }));
-fs.mkdirSync(DATA_DIR, { recursive: true });
-
-function migrateLegacyState() {
-  if (path.resolve(DATA_DIR) === path.resolve(LEGACY_DATA_DIR)) return;
-  const files = ['kindred-state.json', 'library.json'];
-  for (const name of files) {
-    const source = path.join(LEGACY_DATA_DIR, name);
-    const target = path.join(DATA_DIR, name);
-    if (!fs.existsSync(target) && fs.existsSync(source)) {
-      fs.copyFileSync(source, target);
-      console.log(`Migrated legacy Kindred state: ${source} -> ${target}`);
+// Remove multer's temp files however the handler ends: success, early return,
+// thrown error or a client that hung up mid-request.
+function withUploadCleanup(handler) {
+  return async (req, res, next) => {
+    try {
+      return await handler(req, res, next);
+    } finally {
+      cleanupUploads(req.files);
     }
-  }
-  const legacyBackups = path.join(LEGACY_DATA_DIR, 'backups');
-  const targetBackups = path.join(DATA_DIR, 'backups');
-  if (!fs.existsSync(targetBackups) && fs.existsSync(legacyBackups)) {
-    fs.cpSync(legacyBackups, targetBackups, { recursive: true });
-  }
-}
-
-migrateLegacyState();
-const store = createLibraryStore(DATA_DIR);
-const jobs = new Map();
-
-let mtpScanPromise = null;
-let mtpProgress = { phase: 'idle', current: 0, total: 0 };
-
-// The Kindle's MTP stack only tolerates one USB session at a time; two
-// concurrent operations collide on the interface ("Unable to claim the Kindle
-// USB interface"). Serialize every device operation through one chain so a
-// scan, an upload and a metadata sync can never overlap.
-let mtpChain = Promise.resolve();
-function withMtpLock(task) {
-  const result = mtpChain.then(() => task());
-  mtpChain = result.then(() => {}, () => {});
-  return result;
-}
-
-function text(value) {
-  if (value == null) return '';
-  if (typeof value === 'string' || typeof value === 'number') return String(value);
-  if (Array.isArray(value)) return text(value[0]);
-  return text(value['#text'] ?? value._ ?? '');
-}
-
-function epubMetadataFromZip(zip) {
-  try {
-    const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_' });
-    const container = parser.parse(zip.readAsText('META-INF/container.xml'));
-    const rootfile = container?.container?.rootfiles?.rootfile;
-    const opfPath = Array.isArray(rootfile) ? rootfile[0]?.['@_full-path'] : rootfile?.['@_full-path'];
-    if (!opfPath) return {};
-    const opf = parser.parse(zip.readAsText(opfPath));
-    const metadata = opf?.package?.metadata ?? {};
-    const identifiers = Array.isArray(metadata['dc:identifier']) ? metadata['dc:identifier'] : [metadata['dc:identifier']].filter(Boolean);
-    const isbn = identifiers.map(text).find(v => /^(97[89])?\d{9}[\dX]$/i.test(v.replace(/[-\s]/g, '')))?.replace(/[-\s]/g, '') ?? '';
-    return {
-      title: text(metadata['dc:title']),
-      authors: (Array.isArray(metadata['dc:creator']) ? metadata['dc:creator'] : [metadata['dc:creator']]).filter(Boolean).map(text),
-      publisher: text(metadata['dc:publisher']),
-      language: text(metadata['dc:language']),
-      description: text(metadata['dc:description']),
-      isbn
-    };
-  } catch { return {}; }
-}
-
-function epubMetadataBuffer(buffer) {
-  try { return epubMetadataFromZip(new AdmZip(buffer)); } catch { return {}; }
-}
-
-function inferFromFilename(filePath) {
-  const base = path.basename(filePath, path.extname(filePath)).replaceAll('_', ' ').trim();
-  const parts = base.split(/\s+-\s+/);
-  return parts.length > 1 ? { authors: [parts[0]], title: parts.slice(1).join(' - ') } : { title: base, authors: [] };
-}
-
-function libraryPayload(library, connected = false) {
-  if (!library) return { library: null, device: { connected: false }, items: [], books: [] };
-  const items = library.items || [];
-  return {
-    library: { ...library, items: undefined, itemCount: items.length },
-    device: { ...(library.device || {}), connected },
-    items,
-    books: items.filter(item => item.type === 'book'),
   };
 }
 
-function activeLibraryId() {
-  return store.read().activeLibraryId || '';
+const JOB_RETENTION_MS = 60 * 60_000;
+const MAX_JOBS = 200;
+
+function pruneJobs(jobs, now = Date.now()) {
+  for (const [id, job] of jobs) {
+    if (job.finishedAt && now - Date.parse(job.finishedAt) > JOB_RETENTION_MS) jobs.delete(id);
+  }
+  if (jobs.size <= MAX_JOBS) return;
+  // Map iteration is insertion order: drop the oldest finished jobs first.
+  for (const [id, job] of jobs) {
+    if (jobs.size <= MAX_JOBS) break;
+    if (job.finishedAt) jobs.delete(id);
+  }
 }
 
-function findItem(libraryId, itemId) {
-  return store.get(libraryId)?.items?.find(item => item.id === itemId) || null;
-}
+// Fields enrichLibraryItem() may fill in.
+const ENRICHED_FIELDS = ['authors', 'isbn', 'publisher', 'language', 'description', 'coverUrl', 'tags'];
 
-function allowedPatch(body = {}) {
-  const allowed = ['type','title','subtitle','authors','isbn','asin','publisher','language','description','coverUrl','series','seriesIndex','tags','collections','metadataSource','metadataMatch'];
-  return Object.fromEntries(allowed.filter(key => key in body).map(key => [key, body[key]]));
-}
+export function createApp(options = {}) {
+  const DATA_DIR = options.dataDir ? path.resolve(options.dataDir) : defaultDataDir();
+  const kindle = { scanKindleMtp, syncCalibreMetadataToKindle, uploadBookToKindle, ...(options.kindle || {}) };
+  const enrichment = { enrichLibraryItem, searchMetadataForItem, ...(options.enrichment || {}) };
+  const security = options.security || securityConfig(options.env || process.env);
+  const app = express();
+  app.use(...createSecurityMiddleware(security));
+  app.use(express.json({ limit: '2mb' }));
+  fs.mkdirSync(DATA_DIR, { recursive: true });
 
-async function runEnrichmentJob(jobId, libraryId, onlyMissing = true) {
-  const library = store.get(libraryId);
-  if (!library) throw new Error('Library not found');
-  const candidates = (library.items || []).filter(item => item.type === 'book');
-  const job = jobs.get(jobId);
-  job.status = 'running';
-  job.total = candidates.length;
-  for (let index = 0; index < candidates.length; index += 1) {
-    const item = findItem(libraryId, candidates[index].id) || candidates[index];
-    job.current = index;
-    job.itemId = item.id;
-    job.title = item.title;
-    try {
-      const enriched = await enrichLibraryItem(item);
-      const changed = JSON.stringify(enriched) !== JSON.stringify(item);
-      if (changed || !onlyMissing) store.replaceItem(libraryId, enriched);
-      if (changed) job.updated += 1;
-    } catch (error) {
-      job.errors.push(`${item.title}: ${error.message}`);
-    }
-  }
-  job.current = candidates.length;
-  job.status = 'done';
-  job.finishedAt = new Date().toISOString();
-}
-
-
-function parseCsvRows(input = '') {
-  const rows = [];
-  let row = [];
-  let field = '';
-  let quoted = false;
-  const text = String(input).replace(/^\uFEFF/, '');
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i];
-    if (quoted) {
-      if (char === '"' && text[i + 1] === '"') { field += '"'; i += 1; }
-      else if (char === '"') quoted = false;
-      else field += char;
-    } else if (char === '"') quoted = true;
-    else if (char === ',') { row.push(field); field = ''; }
-    else if (char === '\n') { row.push(field.replace(/\r$/, '')); rows.push(row); row = []; field = ''; }
-    else field += char;
-  }
-  if (field.length || row.length) { row.push(field.replace(/\r$/, '')); rows.push(row); }
-  const headers = (rows.shift() || []).map(value => value.trim());
-  return rows.filter(values => values.some(Boolean)).map(values => Object.fromEntries(headers.map((header, index) => [header, values[index] || ''])));
-}
-
-function cleanGoodreadsIsbn(value = '') {
-  return String(value).replace(/^="|"$/g, '').replace(/[^0-9X]/gi, '').toUpperCase();
-}
-
-function normalizedBookKey(title = '', author = '') {
-  const normalize = value => String(value).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
-  return `${normalize(title)}:${normalize(author)}`;
-}
-
-function importGoodreadsCsv(library, csv) {
-  const rows = parseCsvRows(csv);
-  if (!rows.length || !('Title' in rows[0])) throw new Error('This does not look like a Goodreads library export CSV.');
-  const items = [...(library.items || [])];
-  const byIsbn = new Map();
-  const byBook = new Map();
-  for (const item of items) {
-    if (item.isbn) byIsbn.set(cleanGoodreadsIsbn(item.isbn), item);
-    byBook.set(normalizedBookKey(item.title, item.authors?.[0]), item);
-  }
-  let matched = 0;
-  let unmatched = 0;
-  let updated = 0;
-  const unmatchedRows = [];
-  for (const row of rows) {
-    const isbn13 = cleanGoodreadsIsbn(row.ISBN13);
-    const isbn10 = cleanGoodreadsIsbn(row.ISBN);
-    const key = normalizedBookKey(row.Title, row.Author);
-    const item = (isbn13 && byIsbn.get(isbn13)) || (isbn10 && byIsbn.get(isbn10)) || byBook.get(key);
-    if (!item) { unmatched += 1; unmatchedRows.push({ title: row.Title, author: row.Author, isbn: isbn13 || isbn10 }); continue; }
-    matched += 1;
-    const shelves = String(row.Bookshelves || '').split(',').map(value => value.trim()).filter(Boolean);
-    const exclusiveShelf = String(row['Exclusive Shelf'] || '').trim();
-    const tags = [...new Set([...(item.tags || []), ...shelves])];
-    const collections = [...new Set([...(item.collections || []), ...(exclusiveShelf ? [exclusiveShelf] : [])])];
-    const goodreads = {
-      bookId: String(row['Book Id'] || ''),
-      rating: Number(row['My Rating'] || 0) || null,
-      averageRating: Number(row['Average Rating'] || 0) || null,
-      review: String(row['My Review'] || ''),
-      privateNotes: String(row['Private Notes'] || ''),
-      dateRead: String(row['Date Read'] || ''),
-      dateAdded: String(row['Date Added'] || ''),
-      exclusiveShelf,
-      shelves,
-      readCount: Number(row['Read Count'] || 0) || 0,
-      ownedCopies: Number(row['Owned Copies'] || 0) || 0,
-      importedAt: new Date().toISOString(),
-    };
-    Object.assign(item, {
-      title: item.title || row.Title || '',
-      authors: item.authors?.length ? item.authors : [row.Author].filter(Boolean),
-      isbn: item.isbn || isbn13 || isbn10,
-      publisher: item.publisher || row.Publisher || '',
-      tags,
-      collections,
-      goodreads,
-      metadataSource: { ...(item.metadataSource || {}), goodreads: 'Goodreads export', tags: shelves.length ? 'Goodreads export' : item.metadataSource?.tags },
-      updatedAt: new Date().toISOString(),
-    });
-    updated += 1;
-  }
-  return { items, summary: { totalRows: rows.length, matched, updated, unmatched, unmatchedRows: unmatchedRows.slice(0, 50) } };
-}
-
-// API v1. The Vue app is deliberately just one client of this API.
-app.get('/api/v1/health', (_req, res) => res.json({ ok: true, apiVersion: 1 }));
-app.get('/api/v1/providers', (_req, res) => res.json({
-  providers: [
-    { id: 'open-library', name: 'Open Library', free: true, enabled: true },
-    { id: 'google-books', name: 'Google Books', free: true, enabled: true, keyConfigured: Boolean(process.env.GOOGLE_BOOKS_API_KEY) },
-    { id: 'crossref', name: 'Crossref', free: true, enabled: true },
-    { id: 'isbndb', name: 'ISBNdb', free: false, enabled: Boolean(process.env.ISBNDB_API_KEY) },
-    { id: 'goodreads-export', name: 'Goodreads Library Export', free: true, enabled: true, mode: 'csv-import' },
-  ],
-}));
-
-app.get('/api/v1/status', (_req, res) => {
-  const state = store.read();
-  res.json({
-    dataDir: DATA_DIR,
-    stateFile: store.stateFile,
-    activeLibraryId: state.activeLibraryId,
-    libraryCount: Object.keys(state.libraries || {}).length,
-    persistent: true,
-    storage: 'json-state',
-  });
-});
-
-app.get('/api/v1/libraries', (_req, res) => {
-  const state = store.read();
-  res.json({ activeLibraryId: state.activeLibraryId, libraries: store.list() });
-});
-
-app.get('/api/v1/libraries/:libraryId', (req, res) => {
-  const library = store.get(req.params.libraryId);
-  if (!library) return res.status(404).json({ error: 'Library not found' });
-  return res.json(libraryPayload(library, false));
-});
-
-app.post('/api/v1/libraries/:libraryId/open', (req, res) => {
-  const library = store.setActive(req.params.libraryId);
-  if (!library) return res.status(404).json({ error: 'Library not found' });
-  return res.json(libraryPayload(library, false));
-});
-
-app.patch('/api/v1/libraries/:libraryId', (req, res) => {
-  const library = store.rename(req.params.libraryId, req.body?.name);
-  if (!library) return res.status(404).json({ error: 'Library not found' });
-  return res.json({ library: { ...library, items: undefined, itemCount: library.items?.length || 0 } });
-});
-
-app.get('/api/v1/libraries/:libraryId/items', (req, res) => {
-  const library = store.get(req.params.libraryId);
-  if (!library) return res.status(404).json({ error: 'Library not found' });
-  const type = req.query.type ? String(req.query.type) : '';
-  const query = String(req.query.q || '').toLowerCase().trim();
-  let items = library.items || [];
-  if (type) items = items.filter(item => item.type === type);
-  if (query) items = items.filter(item => [item.title, ...(item.authors || []), ...(item.tags || []), item.series, item.isbn, item.asin].join(' ').toLowerCase().includes(query));
-  return res.json({ libraryId: library.id, items, total: items.length });
-});
-
-app.put('/api/v1/libraries/:libraryId/items/:itemId', async (req, res) => {
-  const item = store.updateItem(req.params.libraryId, req.params.itemId, allowedPatch(req.body));
-  if (!item) return res.status(404).json({ error: 'Library item not found' });
-
-  // Save means save. Persist locally first, then mirror the catalogue entry to
-  // the connected Kindle and verify the exact metadata by reading it back.
-  // A disconnected Kindle never causes the local edit to be lost.
-  const library = store.get(req.params.libraryId);
-  const shouldSync = req.query.sync !== 'false' && req.body?.syncToKindle !== false && library?.kind !== 'local';
-  if (!shouldSync || item.type !== 'book') return res.json({ item, sync: { attempted: false } });
-
-  try {
-    const preview = await withMtpLock(() => syncCalibreMetadataToKindle({ library, dryRun: true }));
-    if (!preview.changedEntries) {
-      return res.status(409).json({
-        error: preview.skippedEntries
-          ? `Nothing was written: 0 catalogue entries matched with changes; ${preview.skippedEntries} items were skipped.`
-          : 'Nothing was written: the Kindle catalogue already contains the same metadata.',
-        preview,
-      });
-    }
-    const result = await withMtpLock(() => syncCalibreMetadataToKindle({
-      library,
-      dryRun: false,
-      backupDir: path.join(DATA_DIR, 'backups', req.params.libraryId),
-    }));
-    store.updateLibrary(req.params.libraryId, {
-      sync: {
-        lastSyncedAt: new Date().toISOString(),
-        target: 'metadata.calibre',
-        verified: Boolean(result.verified),
-        verifiedEntries: result.verifiedEntries || 0,
-        sha256: result.writtenSha256 || '',
-        changedEntries: result.changedEntries,
-        backupPath: result.backupPath || '',
-      },
-    });
-    return res.json({ item: store.get(req.params.libraryId)?.items?.find(value => value.id === item.id) || item, sync: { attempted: true, ...result } });
-  } catch (error) {
-    return res.status(207).json({
-      item,
-      sync: { attempted: true, written: false, verified: false, error: error.message },
-      warning: `Metadata was saved locally, but Kindle catalogue sync failed: ${error.message}`,
-    });
-  }
-});
-
-app.post('/api/v1/libraries/:libraryId/items/:itemId/enrich', async (req, res) => {
-  const item = findItem(req.params.libraryId, req.params.itemId);
-  if (!item) return res.status(404).json({ error: 'Library item not found' });
-  try {
-    const enriched = await enrichLibraryItem(item);
-    store.replaceItem(req.params.libraryId, enriched);
-    return res.json({ item: enriched });
-  } catch (error) {
-    return res.status(500).json({ error: error.message });
-  }
-});
-
-
-app.post('/api/v1/libraries/:libraryId/imports/goodreads', (req, res) => {
-  const library = store.get(req.params.libraryId);
-  if (!library) return res.status(404).json({ error: 'Library not found' });
-  const csv = req.body?.csv;
-  if (!csv) return res.status(400).json({ error: 'Goodreads CSV content is required' });
-  try {
-    const result = importGoodreadsCsv(library, csv);
-    const updated = store.updateLibrary(req.params.libraryId, {
-      items: result.items,
-      imports: {
-        ...(library.imports || {}),
-        goodreads: { ...result.summary, importedAt: new Date().toISOString() },
-      },
-    });
-    return res.json({ summary: result.summary, library: libraryPayload(updated, false) });
-  } catch (error) {
-    return res.status(400).json({ error: error.message });
-  }
-});
-
-app.post('/api/v1/libraries/:libraryId/enrichment-jobs', (req, res) => {
-  if (!store.get(req.params.libraryId)) return res.status(404).json({ error: 'Library not found' });
-  const id = `job_${crypto.randomUUID()}`;
-  const job = { id, type: 'fill-missing-metadata', libraryId: req.params.libraryId, status: 'queued', current: 0, total: 0, updated: 0, errors: [], createdAt: new Date().toISOString() };
-  jobs.set(id, job);
-  setImmediate(() => runEnrichmentJob(id, req.params.libraryId, req.body?.onlyMissing !== false).catch(error => {
-    job.status = 'failed'; job.error = error.message; job.finishedAt = new Date().toISOString();
-  }));
-  return res.status(202).json({ job });
-});
-
-app.get('/api/v1/jobs/:jobId', (req, res) => {
-  const job = jobs.get(req.params.jobId);
-  if (!job) return res.status(404).json({ error: 'Job not found' });
-  return res.json({ job });
-});
-
-
-app.post('/api/v1/libraries/:libraryId/sync-preview', async (req, res) => {
-  const library = store.get(req.params.libraryId);
-  if (!library) return res.status(404).json({ error: 'Library not found' });
-  try {
-    const preview = await withMtpLock(() => syncCalibreMetadataToKindle({ library, dryRun: true }));
-    return res.json({ preview });
-  } catch (error) {
-    return res.status(500).json({ error: error.message });
-  }
-});
-
-app.post('/api/v1/libraries/:libraryId/sync', async (req, res) => {
-  const library = store.get(req.params.libraryId);
-  if (!library) return res.status(404).json({ error: 'Library not found' });
-  try {
-    const preview = await withMtpLock(() => syncCalibreMetadataToKindle({ library, dryRun: true }));
-    if (!preview.changedEntries) {
-      return res.status(409).json({
-        error: preview.skippedEntries
-          ? `Nothing was written: 0 catalogue entries matched with changes; ${preview.skippedEntries} items were skipped.`
-          : 'Nothing was written: the Kindle catalogue already contains the same metadata.',
-        preview,
-      });
-    }
-    const result = await withMtpLock(() => syncCalibreMetadataToKindle({
-      library,
-      dryRun: false,
-      backupDir: path.join(DATA_DIR, 'backups', req.params.libraryId),
-    }));
-    const updated = store.updateLibrary(req.params.libraryId, {
-      sync: {
-        lastSyncedAt: new Date().toISOString(),
-        target: 'metadata.calibre',
-        verified: Boolean(result.verified),
-        sha256: result.writtenSha256 || '',
-        affectsKindleDisplay: false,
-        changedEntries: result.changedEntries,
-        backupPath: result.backupPath || '',
-      },
-    });
-    return res.json({ result, library: updated ? { ...updated, items: undefined, itemCount: updated.items?.length || 0 } : null });
-  } catch (error) {
-    return res.status(500).json({ error: error.message });
-  }
-});
-
-
-app.post('/api/v1/libraries/:libraryId/books/inspect', upload.array('books', 20), async (req, res) => {
-  res.on('finish', () => cleanupUploads(req.files));
-  const library = store.get(req.params.libraryId);
-  if (!library) return res.status(404).json({ error: 'Library not found' });
-  const files = req.files || [];
-  if (!files.length) return res.status(400).json({ error: 'Select at least one book file' });
-  const invalid = files.filter(file => !SUPPORTED.has(path.extname(file.originalname).toLowerCase()));
-  if (invalid.length) return res.status(400).json({ error: `Unsupported format: ${invalid.map(file => file.originalname).join(', ')}` });
-
-  const drafts = [];
-  for (const file of files) {
-    const extension = path.extname(file.originalname).toLowerCase();
-    const embedded = extension === '.epub' ? epubMetadataBuffer(uploadBytesOf(file)) : {};
-    const inferred = inferFromFilename(file.originalname);
-    const base = {
-      clientId: crypto.randomUUID(),
-      fileName: file.originalname,
-      size: file.size,
-      format: extension.slice(1).toUpperCase(),
-      title: embedded.title || inferred.title,
-      authors: embedded.authors?.length ? embedded.authors : inferred.authors,
-      isbn: embedded.isbn || '',
-      publisher: embedded.publisher || '',
-      language: embedded.language || '',
-      description: plainText(embedded.description || ''),
-      coverUrl: '', series: '', seriesIndex: null, tags: [], collections: [], type: 'book',
-      metadataSource: {
-        title: embedded.title ? 'embedded EPUB' : 'filename',
-        authors: embedded.authors?.length ? 'embedded EPUB' : 'filename',
-        isbn: embedded.isbn ? 'embedded EPUB' : '',
-      },
-    };
-    let enriched = base;
-    try { enriched = await enrichLibraryItem(base); }
-    catch (error) { enriched = { ...base, inspectionWarning: error.message }; }
-    drafts.push(enriched);
-  }
-  return res.json({ drafts });
-});
-
-app.post('/api/v1/libraries/:libraryId/books', upload.array('books', 20), async (req, res) => {
-  res.on('finish', () => cleanupUploads(req.files));
-  const library = store.get(req.params.libraryId);
-  if (!library) return res.status(404).json({ error: 'Library not found' });
-  const files = req.files || [];
-  if (!files.length) return res.status(400).json({ error: 'Select at least one book file' });
-
-  const uploadable = new Set([...SUPPORTED, ...ARCHIVE_EXTENSIONS]);
-  const invalid = files.filter(file => !uploadable.has(path.extname(file.originalname).toLowerCase()));
-  if (invalid.length) return res.status(400).json({ error: `Unsupported format: ${invalid.map(file => file.originalname).join(', ')}` });
-
-  let reviewedMetadata = [];
-  try { reviewedMetadata = JSON.parse(req.body?.metadata || '[]'); }
-  catch { return res.status(400).json({ error: 'Invalid reviewed metadata payload' }); }
-  const reviewedByName = new Map(reviewedMetadata.map(item => [String(item.fileName || '').toLowerCase(), item]));
-
-  // Expand any archives into individual books and drop duplicates before upload.
-  let discovered;
-  try { discovered = expandBookUploads(files); }
-  catch (error) { return res.status(400).json({ error: error.message }); }
-  if (!discovered.books.length) return res.status(400).json({ error: 'No supported books were found in the upload.' });
-
-  // Pair each discovered book with its reviewed metadata (by content hash or origin).
-  const paired = matchReviewedMetadata(discovered.books, reviewedMetadata);
-
-  const added = [];
-  const errors = [];
-  for (const { book, review } of paired) {
-    let prepared;
-    try {
-      // Write the reviewed metadata back into the EPUB and verify before upload.
-      prepared = prepareReviewedBook(book, review || {});
-    } catch (error) {
-      // Writeback failed: fall back to the original bytes so the upload still succeeds, marked unverified.
-      prepared = { ...book, uploadBuffer: book.load(), writeback: { attempted: true, verified: false, reason: error.message } };
-    }
-    try {
-      const result = await withMtpLock(() => uploadBookToKindle({ filename: prepared.fileName, bytes: new Uint8Array(prepared.uploadBuffer) }));
-      added.push({ ...result, fileName: prepared.fileName, archiveName: book.archiveName, writeback: prepared.writeback });
-    } catch (error) {
-      errors.push({ filename: book.fileName, archiveName: book.archiveName, error: error.message });
-    }
-  }
-
-  let refreshed = null;
-  if (added.length) {
-    // Reconcile the catalogue with a post-upload scan. A scan failure (the
-    // normal MTP flakiness) must not drop the response: report partial success.
-    try {
-      const result = await withMtpLock(() => scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } }));
-      refreshed = store.saveScan(result);
-      for (const item of refreshed.items || []) {
-        const reviewed = reviewedByName.get(String(item.fileName || '').toLowerCase());
-        if (reviewed) store.updateItem(refreshed.id, item.id, allowedPatch(reviewed));
+  function migrateLegacyState() {
+    if (path.resolve(DATA_DIR) === path.resolve(LEGACY_DATA_DIR)) return;
+    const files = ['kindred-state.json', 'library.json'];
+    for (const name of files) {
+      const source = path.join(LEGACY_DATA_DIR, name);
+      const target = path.join(DATA_DIR, name);
+      if (!fs.existsSync(target) && fs.existsSync(source)) {
+        fs.copyFileSync(source, target);
+        console.log(`Migrated legacy Kindred state: ${source} -> ${target}`);
       }
-      refreshed = store.get(refreshed.id);
-    } catch (error) {
-      errors.push({ filename: '(post-upload scan)', error: error.message });
+    }
+    const legacyBackups = path.join(LEGACY_DATA_DIR, 'backups');
+    const targetBackups = path.join(DATA_DIR, 'backups');
+    if (!fs.existsSync(targetBackups) && fs.existsSync(legacyBackups)) {
+      fs.cpSync(legacyBackups, targetBackups, { recursive: true });
     }
   }
 
-  return res.status(errors.length && !added.length ? 500 : 201).json({
-    added,
-    errors,
-    summary: discovered.summary,
-    library: refreshed ? libraryPayload(refreshed, true) : libraryPayload(library, true),
-  });
-});
+  if (options.migrateLegacy ?? !options.dataDir) migrateLegacyState();
+  const store = createLibraryStore(DATA_DIR);
+  const local = options.local || createLocalStore(store, { dataDir: DATA_DIR, fetchImage: options.fetchImage || fetchImage });
+  local.ensureShelf();
+  const jobs = new Map();
 
-app.post('/api/v1/devices/kindle/scan', async (_req, res) => {
-  if (mtpScanPromise) return res.status(409).json({ error: 'A Kindle scan is already running', progress: mtpProgress });
-  mtpScanPromise = withMtpLock(() => scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } }));
-  try {
-    const result = await mtpScanPromise;
-    const library = store.saveScan(result);
-    mtpProgress = { phase: 'done', current: result.items.length, total: result.items.length };
-    return res.json(libraryPayload(library, true));
-  } catch (error) {
-    mtpProgress = { phase: 'error', current: 0, total: 0, error: error.message };
-    return res.status(500).json({ error: error.message });
-  } finally {
-    mtpScanPromise = null;
+  // Ids become object keys in the state file; refuse anything else up front.
+  for (const param of ['libraryId', 'itemId', 'jobId']) {
+    app.param(param, (req, res, next, value) => (isSafeId(value) ? next() : res.status(400).json({ error: `Invalid ${param}` })));
   }
-});
 
-app.get('/api/v1/devices/kindle/scan/status', (_req, res) => res.json({ scanning: Boolean(mtpScanPromise), progress: mtpProgress }));
-app.post('/api/v1/metadata/search', async (req, res) => {
-  const item = req.body || {};
-  if (!item.title && !item.isbn) return res.status(400).json({ error: 'Title or ISBN is required' });
-  try { return res.json(await searchMetadataForItem(item)); }
-  catch (error) { return res.status(500).json({ error: error.message, items: [] }); }
-});
+  let mtpScanPromise = null;
+  let mtpProgress = { phase: 'idle', current: 0, total: 0 };
 
-// Share the single library store with the v2 router so v1 and v2 writes don't
-// race on two separate in-memory instances over the same JSON file.
-app.use('/api/v2/metadata', createMetadataRouter({ store }));
-app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, lock: withMtpLock }));
+  // The Kindle's MTP stack only tolerates one USB session at a time; two
+  // concurrent operations collide on the interface ("Unable to claim the Kindle
+  // USB interface"). Serialize every device operation through one chain so a
+  // scan, an upload and a metadata sync can never overlap.
+  let mtpChain = Promise.resolve();
+  function withMtpLock(task) {
+    const result = mtpChain.then(() => task());
+    mtpChain = result.then(() => {}, () => {});
+    return result;
+  }
 
-app.listen(PORT, () => {
-  const state = store.read();
-  console.log(`Kindred API listening at http://localhost:${PORT}`);
-  console.log(`Kindred persistent state: ${store.stateFile}`);
-  console.log(`Remembered libraries: ${Object.keys(state.libraries || {}).length}; active: ${state.activeLibraryId || 'none'}`);
-});
+  function text(value) {
+    if (value == null) return '';
+    if (typeof value === 'string' || typeof value === 'number') return String(value);
+    if (Array.isArray(value)) return text(value[0]);
+    return text(value['#text'] ?? value._ ?? '');
+  }
+
+  function epubMetadataFromZip(zip) {
+    try {
+      const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_' });
+      const container = parser.parse(zip.readAsText('META-INF/container.xml'));
+      const rootfile = container?.container?.rootfiles?.rootfile;
+      const opfPath = Array.isArray(rootfile) ? rootfile[0]?.['@_full-path'] : rootfile?.['@_full-path'];
+      if (!opfPath) return {};
+      const opf = parser.parse(zip.readAsText(opfPath));
+      const metadata = opf?.package?.metadata ?? {};
+      const identifiers = Array.isArray(metadata['dc:identifier']) ? metadata['dc:identifier'] : [metadata['dc:identifier']].filter(Boolean);
+      const isbn = identifiers.map(text).find(v => /^(97[89])?\d{9}[\dX]$/i.test(v.replace(/[-\s]/g, '')))?.replace(/[-\s]/g, '') ?? '';
+      return {
+        title: text(metadata['dc:title']),
+        authors: (Array.isArray(metadata['dc:creator']) ? metadata['dc:creator'] : [metadata['dc:creator']]).filter(Boolean).map(text),
+        publisher: text(metadata['dc:publisher']),
+        language: text(metadata['dc:language']),
+        description: text(metadata['dc:description']),
+        isbn
+      };
+    } catch { return {}; }
+  }
+
+  function epubMetadataBuffer(buffer) {
+    try { return epubMetadataFromZip(new AdmZip(buffer)); } catch { return {}; }
+  }
+
+  function inferFromFilename(filePath) {
+    const base = path.basename(filePath, path.extname(filePath)).replaceAll('_', ' ').trim();
+    const parts = base.split(/\s+-\s+/);
+    return parts.length > 1 ? { authors: [parts[0]], title: parts.slice(1).join(' - ') } : { title: base, authors: [] };
+  }
+
+  function libraryPayload(library, connected = false) {
+    if (!library) return { library: null, device: { connected: false }, items: [], books: [] };
+    const items = library.items || [];
+    return {
+      library: { ...library, items: undefined, itemCount: items.length },
+      device: { ...(library.device || {}), connected },
+      items,
+      books: items.filter(item => item.type === 'book'),
+    };
+  }
+
+  function activeLibraryId() {
+    return store.read().activeLibraryId || '';
+  }
+
+  function findItem(libraryId, itemId) {
+    return store.get(libraryId)?.items?.find(item => item.id === itemId) || null;
+  }
+
+  function allowedPatch(body = {}) {
+    const allowed = ['type','title','subtitle','authors','isbn','asin','publisher','language','description','coverUrl','series','seriesIndex','tags','collections','metadataSource','metadataMatch'];
+    return Object.fromEntries(allowed.filter(key => key in body).map(key => [key, body[key]]));
+  }
+
+  // Enrichment awaits network lookups; the item may be edited meanwhile. Re-read
+  // it right before writing and apply only the fields enrichment filled whose
+  // value is still what enrichment started from, labelled with their provider.
+  function applyEnrichment(libraryId, before, enriched) {
+    const current = findItem(libraryId, before.id);
+    if (!current) return { item: null, changed: false };
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const patch = {};
+    const sources = {};
+    for (const key of ENRICHED_FIELDS) {
+      if (same(enriched[key], before[key])) continue; // enrichment did not fill it
+      if (!same(current[key], before[key])) continue; // changed since; keep the newer value
+      patch[key] = enriched[key];
+      sources[key] = enriched.metadataSource?.[key] || 'metadata providers';
+    }
+    if (!Object.keys(patch).length) return { item: current, changed: false };
+    if (enriched.metadataMatch) patch.metadataMatch = enriched.metadataMatch;
+    patch.metadataSource = sources;
+    return { item: store.updateItem(libraryId, before.id, patch), changed: true };
+  }
+
+  async function runEnrichmentJob(jobId, libraryId) {
+    const library = store.get(libraryId);
+    if (!library) throw new Error('Library not found');
+    const candidates = (library.items || []).filter(item => item.type === 'book');
+    const job = jobs.get(jobId);
+    job.status = 'running';
+    job.total = candidates.length;
+    for (let index = 0; index < candidates.length; index += 1) {
+      const item = findItem(libraryId, candidates[index].id);
+      if (!item) continue;
+      job.current = index;
+      job.itemId = item.id;
+      job.title = item.title;
+      try {
+        const enriched = await enrichment.enrichLibraryItem(item);
+        if (applyEnrichment(libraryId, item, enriched).changed) job.updated += 1;
+      } catch (error) {
+        job.errors.push(`${item.title}: ${error.message}`);
+      }
+    }
+    job.current = candidates.length;
+    job.status = 'done';
+    job.finishedAt = new Date().toISOString();
+  }
+
+
+  function parseCsvRows(input = '') {
+    const rows = [];
+    let row = [];
+    let field = '';
+    let quoted = false;
+    const text = String(input).replace(/^\uFEFF/, '');
+    for (let i = 0; i < text.length; i += 1) {
+      const char = text[i];
+      if (quoted) {
+        if (char === '"' && text[i + 1] === '"') { field += '"'; i += 1; }
+        else if (char === '"') quoted = false;
+        else field += char;
+      } else if (char === '"') quoted = true;
+      else if (char === ',') { row.push(field); field = ''; }
+      else if (char === '\n') { row.push(field.replace(/\r$/, '')); rows.push(row); row = []; field = ''; }
+      else field += char;
+    }
+    if (field.length || row.length) { row.push(field.replace(/\r$/, '')); rows.push(row); }
+    const headers = (rows.shift() || []).map(value => value.trim());
+    return rows.filter(values => values.some(Boolean)).map(values => Object.fromEntries(headers.map((header, index) => [header, values[index] || ''])));
+  }
+
+  function cleanGoodreadsIsbn(value = '') {
+    return String(value).replace(/^="|"$/g, '').replace(/[^0-9X]/gi, '').toUpperCase();
+  }
+
+  function normalizedBookKey(title = '', author = '') {
+    const normalize = value => String(value).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
+    return `${normalize(title)}:${normalize(author)}`;
+  }
+
+  function importGoodreadsCsv(library, csv) {
+    const rows = parseCsvRows(csv);
+    if (!rows.length || !('Title' in rows[0])) throw new Error('This does not look like a Goodreads library export CSV.');
+    const items = [...(library.items || [])];
+    const byIsbn = new Map();
+    const byBook = new Map();
+    for (const item of items) {
+      if (item.isbn) byIsbn.set(cleanGoodreadsIsbn(item.isbn), item);
+      byBook.set(normalizedBookKey(item.title, item.authors?.[0]), item);
+    }
+    let matched = 0;
+    let unmatched = 0;
+    let updated = 0;
+    const unmatchedRows = [];
+    for (const row of rows) {
+      const isbn13 = cleanGoodreadsIsbn(row.ISBN13);
+      const isbn10 = cleanGoodreadsIsbn(row.ISBN);
+      const key = normalizedBookKey(row.Title, row.Author);
+      const item = (isbn13 && byIsbn.get(isbn13)) || (isbn10 && byIsbn.get(isbn10)) || byBook.get(key);
+      if (!item) { unmatched += 1; unmatchedRows.push({ title: row.Title, author: row.Author, isbn: isbn13 || isbn10 }); continue; }
+      matched += 1;
+      const shelves = String(row.Bookshelves || '').split(',').map(value => value.trim()).filter(Boolean);
+      const exclusiveShelf = String(row['Exclusive Shelf'] || '').trim();
+      const tags = [...new Set([...(item.tags || []), ...shelves])];
+      const collections = [...new Set([...(item.collections || []), ...(exclusiveShelf ? [exclusiveShelf] : [])])];
+      const goodreads = {
+        bookId: String(row['Book Id'] || ''),
+        rating: Number(row['My Rating'] || 0) || null,
+        averageRating: Number(row['Average Rating'] || 0) || null,
+        review: String(row['My Review'] || ''),
+        privateNotes: String(row['Private Notes'] || ''),
+        dateRead: String(row['Date Read'] || ''),
+        dateAdded: String(row['Date Added'] || ''),
+        exclusiveShelf,
+        shelves,
+        readCount: Number(row['Read Count'] || 0) || 0,
+        ownedCopies: Number(row['Owned Copies'] || 0) || 0,
+        importedAt: new Date().toISOString(),
+      };
+      Object.assign(item, {
+        title: item.title || row.Title || '',
+        authors: item.authors?.length ? item.authors : [row.Author].filter(Boolean),
+        isbn: item.isbn || isbn13 || isbn10,
+        publisher: item.publisher || row.Publisher || '',
+        tags,
+        collections,
+        goodreads,
+        metadataSource: { ...(item.metadataSource || {}), goodreads: 'Goodreads export', tags: shelves.length ? 'Goodreads export' : item.metadataSource?.tags },
+        updatedAt: new Date().toISOString(),
+      });
+      updated += 1;
+    }
+    return { items, summary: { totalRows: rows.length, matched, updated, unmatched, unmatchedRows: unmatchedRows.slice(0, 50) } };
+  }
+
+  // API v1. The Vue app is deliberately just one client of this API.
+  app.get('/api/v1/health', (_req, res) => res.json({ ok: true, apiVersion: 1 }));
+  app.get('/api/v1/providers', (_req, res) => res.json({
+    providers: [
+      { id: 'open-library', name: 'Open Library', free: true, enabled: true },
+      { id: 'google-books', name: 'Google Books', free: true, enabled: true, keyConfigured: Boolean(process.env.GOOGLE_BOOKS_API_KEY) },
+      { id: 'crossref', name: 'Crossref', free: true, enabled: true },
+      { id: 'isbndb', name: 'ISBNdb', free: false, enabled: Boolean(process.env.ISBNDB_API_KEY) },
+      { id: 'goodreads-export', name: 'Goodreads Library Export', free: true, enabled: true, mode: 'csv-import' },
+    ],
+  }));
+
+  app.get('/api/v1/status', (_req, res) => {
+    const state = store.read();
+    res.json({
+      dataDir: DATA_DIR,
+      stateFile: store.stateFile,
+      activeLibraryId: state.activeLibraryId,
+      libraryCount: Object.keys(state.libraries || {}).length,
+      persistent: true,
+      storage: 'json-state',
+    });
+  });
+
+  app.get('/api/v1/libraries', (_req, res) => {
+    const state = store.read();
+    res.json({ activeLibraryId: state.activeLibraryId, libraries: store.list() });
+  });
+
+  app.get('/api/v1/libraries/:libraryId', (req, res) => {
+    const library = store.get(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    return res.json(libraryPayload(library, false));
+  });
+
+  app.post('/api/v1/libraries/:libraryId/open', (req, res) => {
+    const library = store.setActive(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    return res.json(libraryPayload(library, false));
+  });
+
+  app.patch('/api/v1/libraries/:libraryId', (req, res) => {
+    const library = store.rename(req.params.libraryId, req.body?.name);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    return res.json({ library: { ...library, items: undefined, itemCount: library.items?.length || 0 } });
+  });
+
+  app.get('/api/v1/libraries/:libraryId/items', (req, res) => {
+    const library = store.get(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    const type = req.query.type ? String(req.query.type) : '';
+    const query = String(req.query.q || '').toLowerCase().trim();
+    let items = library.items || [];
+    if (type) items = items.filter(item => item.type === type);
+    if (query) items = items.filter(item => [item.title, ...(item.authors || []), ...(item.tags || []), item.series, item.isbn, item.asin].join(' ').toLowerCase().includes(query));
+    return res.json({ libraryId: library.id, items, total: items.length });
+  });
+
+  function nothingWrittenReason(preview) {
+    return preview.skippedEntries
+      ? `Nothing was written: 0 catalogue entries matched with changes; ${preview.skippedEntries} items were skipped.`
+      : 'Nothing was written: the Kindle catalogue already contains the same metadata.';
+  }
+
+  // Preview and write in one lock slot, reading the library inside it so the
+  // write uses the state current when the device became free. A non-dry-run
+  // sync returns its preview unchanged (and writes nothing) when there are no
+  // catalogue changes.
+  function syncInOneLockSlot(libraryId) {
+    return withMtpLock(async () => {
+      const library = store.get(libraryId);
+      if (!library) throw new Error('Library not found');
+      return kindle.syncCalibreMetadataToKindle({
+        library,
+        dryRun: false,
+        backupDir: path.join(DATA_DIR, 'backups', libraryId),
+      });
+    });
+  }
+
+  app.put('/api/v1/libraries/:libraryId/items/:itemId', async (req, res) => {
+    const item = store.updateItem(req.params.libraryId, req.params.itemId, allowedPatch(req.body));
+    if (!item) return res.status(404).json({ error: 'Library item not found' });
+
+    // Save means save. Persist locally first, then mirror the catalogue entry to
+    // the connected Kindle and verify the exact metadata by reading it back.
+    // A disconnected Kindle never causes the local edit to be lost.
+    const library = store.get(req.params.libraryId);
+    const shouldSync = req.query.sync !== 'false' && req.body?.syncToKindle !== false && library?.kind !== 'local';
+    if (!shouldSync || item.type !== 'book') return res.json({ item, sync: { attempted: false } });
+
+    try {
+      const result = await syncInOneLockSlot(req.params.libraryId);
+      if (!result.written) {
+        // The local save succeeded; the Kindle simply had nothing to change.
+        return res.json({
+          item,
+          sync: { attempted: true, written: false, verified: false, reason: nothingWrittenReason(result), preview: result },
+        });
+      }
+      store.updateLibrary(req.params.libraryId, {
+        sync: {
+          lastSyncedAt: new Date().toISOString(),
+          target: 'metadata.calibre',
+          verified: Boolean(result.verified),
+          verifiedEntries: result.verifiedEntries || 0,
+          sha256: result.writtenSha256 || '',
+          changedEntries: result.changedEntries,
+          backupPath: result.backupPath || '',
+        },
+      });
+      return res.json({ item: store.get(req.params.libraryId)?.items?.find(value => value.id === item.id) || item, sync: { attempted: true, ...result } });
+    } catch (error) {
+      return res.status(207).json({
+        item,
+        sync: { attempted: true, written: false, verified: false, error: error.message },
+        warning: `Metadata was saved locally, but Kindle catalogue sync failed: ${error.message}`,
+      });
+    }
+  });
+
+  app.post('/api/v1/libraries/:libraryId/items/:itemId/enrich', async (req, res) => {
+    const item = findItem(req.params.libraryId, req.params.itemId);
+    if (!item) return res.status(404).json({ error: 'Library item not found' });
+    try {
+      const enriched = await enrichment.enrichLibraryItem(item);
+      const applied = applyEnrichment(req.params.libraryId, item, enriched);
+      if (!applied.item) return res.status(404).json({ error: 'Library item not found' });
+      return res.json({ item: applied.item });
+    } catch (error) {
+      return res.status(500).json({ error: error.message });
+    }
+  });
+
+
+  app.post('/api/v1/libraries/:libraryId/imports/goodreads', (req, res) => {
+    const library = store.get(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    const csv = req.body?.csv;
+    if (!csv) return res.status(400).json({ error: 'Goodreads CSV content is required' });
+    try {
+      const result = importGoodreadsCsv(library, csv);
+      const updated = store.updateLibrary(req.params.libraryId, {
+        items: result.items,
+        imports: {
+          ...(library.imports || {}),
+          goodreads: { ...result.summary, importedAt: new Date().toISOString() },
+        },
+      });
+      return res.json({ summary: result.summary, library: libraryPayload(updated, false) });
+    } catch (error) {
+      return res.status(400).json({ error: error.message });
+    }
+  });
+
+  app.post('/api/v1/libraries/:libraryId/enrichment-jobs', (req, res) => {
+    if (!store.get(req.params.libraryId)) return res.status(404).json({ error: 'Library not found' });
+    pruneJobs(jobs);
+    const id = `job_${crypto.randomUUID()}`;
+    const job = { id, type: 'fill-missing-metadata', libraryId: req.params.libraryId, status: 'queued', current: 0, total: 0, updated: 0, errors: [], createdAt: new Date().toISOString() };
+    jobs.set(id, job);
+    // Enrichment only ever fills missing fields, so `onlyMissing` needs no branch.
+    setImmediate(() => runEnrichmentJob(id, req.params.libraryId).catch(error => {
+      job.status = 'failed'; job.error = error.message; job.finishedAt = new Date().toISOString();
+    }));
+    return res.status(202).json({ job });
+  });
+
+  app.get('/api/v1/jobs/:jobId', (req, res) => {
+    const job = jobs.get(req.params.jobId);
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    return res.json({ job });
+  });
+
+
+  app.post('/api/v1/libraries/:libraryId/sync-preview', async (req, res) => {
+    const library = store.get(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    try {
+      const preview = await withMtpLock(() => kindle.syncCalibreMetadataToKindle({ library: store.get(req.params.libraryId) || library, dryRun: true }));
+      return res.json({ preview });
+    } catch (error) {
+      return res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post('/api/v1/libraries/:libraryId/sync', async (req, res) => {
+    const library = store.get(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    try {
+      const result = await syncInOneLockSlot(req.params.libraryId);
+      if (!result.written) {
+        return res.status(409).json({ error: nothingWrittenReason(result), preview: result });
+      }
+      const updated = store.updateLibrary(req.params.libraryId, {
+        sync: {
+          lastSyncedAt: new Date().toISOString(),
+          target: 'metadata.calibre',
+          verified: Boolean(result.verified),
+          sha256: result.writtenSha256 || '',
+          affectsKindleDisplay: false,
+          changedEntries: result.changedEntries,
+          backupPath: result.backupPath || '',
+        },
+      });
+      return res.json({ result, library: updated ? { ...updated, items: undefined, itemCount: updated.items?.length || 0 } : null });
+    } catch (error) {
+      return res.status(500).json({ error: error.message });
+    }
+  });
+
+
+  app.post('/api/v1/libraries/:libraryId/books/inspect', upload.array('books', 20), withUploadCleanup(async (req, res) => {
+    const library = store.get(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    const files = req.files || [];
+    if (!files.length) return res.status(400).json({ error: 'Select at least one book file' });
+    const invalid = files.filter(file => !SUPPORTED.has(path.extname(file.originalname).toLowerCase()));
+    if (invalid.length) return res.status(400).json({ error: `Unsupported format: ${invalid.map(file => file.originalname).join(', ')}` });
+
+    const drafts = [];
+    for (const file of files) {
+      const extension = path.extname(file.originalname).toLowerCase();
+      const embedded = extension === '.epub' ? epubMetadataBuffer(uploadBytesOf(file)) : {};
+      const inferred = inferFromFilename(file.originalname);
+      const base = {
+        clientId: crypto.randomUUID(),
+        fileName: file.originalname,
+        size: file.size,
+        format: extension.slice(1).toUpperCase(),
+        title: embedded.title || inferred.title,
+        authors: embedded.authors?.length ? embedded.authors : inferred.authors,
+        isbn: embedded.isbn || '',
+        publisher: embedded.publisher || '',
+        language: embedded.language || '',
+        description: plainText(embedded.description || ''),
+        coverUrl: '', series: '', seriesIndex: null, tags: [], collections: [], type: 'book',
+        metadataSource: {
+          title: embedded.title ? 'embedded EPUB' : 'filename',
+          authors: embedded.authors?.length ? 'embedded EPUB' : 'filename',
+          isbn: embedded.isbn ? 'embedded EPUB' : '',
+        },
+      };
+      let enriched = base;
+      try { enriched = await enrichment.enrichLibraryItem(base); }
+      catch (error) { enriched = { ...base, inspectionWarning: error.message }; }
+      drafts.push(enriched);
+    }
+    return res.json({ drafts });
+  }));
+
+  app.post('/api/v1/libraries/:libraryId/books', upload.array('books', 20), withUploadCleanup(async (req, res) => {
+    const library = store.get(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    const files = req.files || [];
+    if (!files.length) return res.status(400).json({ error: 'Select at least one book file' });
+
+    const uploadable = new Set([...SUPPORTED, ...ARCHIVE_EXTENSIONS]);
+    const invalid = files.filter(file => !uploadable.has(path.extname(file.originalname).toLowerCase()));
+    if (invalid.length) return res.status(400).json({ error: `Unsupported format: ${invalid.map(file => file.originalname).join(', ')}` });
+
+    let reviewedMetadata = [];
+    try { reviewedMetadata = JSON.parse(req.body?.metadata || '[]'); }
+    catch { return res.status(400).json({ error: 'Invalid reviewed metadata payload' }); }
+    if (!Array.isArray(reviewedMetadata) || reviewedMetadata.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry))) {
+      return res.status(400).json({ error: 'Reviewed metadata must be an array of objects' });
+    }
+    // The Kindle stores the sanitised filename, so key reviews by both forms.
+    const reviewedByName = new Map();
+    for (const entry of reviewedMetadata) {
+      const name = String(entry.fileName || '');
+      if (!name) continue;
+      reviewedByName.set(name.toLowerCase(), entry);
+      const uploadedName = safeUploadFilename(name).toLowerCase();
+      if (!reviewedByName.has(uploadedName)) reviewedByName.set(uploadedName, entry);
+    }
+
+    // Expand any archives into individual books and drop duplicates before upload.
+    let discovered;
+    try { discovered = expandBookUploads(files); }
+    catch (error) { return res.status(400).json({ error: error.message }); }
+    if (!discovered.books.length) return res.status(400).json({ error: 'No supported books were found in the upload.' });
+
+    // Pair each discovered book with its reviewed metadata (by content hash or origin).
+    const paired = matchReviewedMetadata(discovered.books, reviewedMetadata);
+
+    const added = [];
+    const errors = [];
+    for (const { book, review } of paired) {
+      let prepared;
+      try {
+        // Write the reviewed metadata back into the EPUB and verify before upload.
+        prepared = prepareReviewedBook(book, review || {});
+      } catch (error) {
+        // Writeback failed: fall back to the original bytes so the upload still succeeds, marked unverified.
+        prepared = { ...book, uploadBuffer: book.load(), writeback: { attempted: true, verified: false, reason: error.message } };
+      }
+      try {
+        const result = await withMtpLock(() => kindle.uploadBookToKindle({ filename: prepared.fileName, bytes: new Uint8Array(prepared.uploadBuffer) }));
+        added.push({ ...result, fileName: prepared.fileName, archiveName: book.archiveName, writeback: prepared.writeback });
+        // The review paired with this exact book wins over a filename lookup.
+        if (review && result?.filename) reviewedByName.set(String(result.filename).toLowerCase(), review);
+      } catch (error) {
+        errors.push({ filename: book.fileName, archiveName: book.archiveName, error: error.message });
+      }
+    }
+
+    let refreshed = null;
+    if (added.length) {
+      // Reconcile the catalogue with a post-upload scan. A scan failure (the
+      // normal MTP flakiness) must not drop the response: report partial success.
+      try {
+        const result = await withMtpLock(() => kindle.scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } }));
+        refreshed = store.saveScan(result);
+        for (const item of refreshed.items || []) {
+          const reviewed = reviewedByName.get(String(item.fileName || '').toLowerCase());
+          if (reviewed) store.updateItem(refreshed.id, item.id, allowedPatch(reviewed));
+        }
+        refreshed = store.get(refreshed.id);
+      } catch (error) {
+        errors.push({ filename: '(post-upload scan)', error: error.message });
+      }
+    }
+
+    const payload = {
+      added,
+      errors,
+      summary: discovered.summary,
+      library: refreshed ? libraryPayload(refreshed, true) : libraryPayload(library, true),
+    };
+    if (errors.length && !added.length) {
+      const first = errors[0]?.error || 'unknown error';
+      return res.status(422).json({
+        error: `None of the ${errors.length} book${errors.length === 1 ? '' : 's'} could be added to the Kindle: ${first}`,
+        ...payload,
+      });
+    }
+    return res.status(201).json(payload);
+  }));
+
+  // Local shelf intake: files are enriched and stored locally, never uploaded.
+  app.post('/api/v1/libraries/:libraryId/books/local', upload.array('books', 20), withUploadCleanup(async (req, res) => {
+    const library = store.get(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    if (library.kind !== 'local') return res.status(400).json({ error: 'Library is not a local shelf' });
+    const files = req.files || [];
+    if (!files.length) return res.status(400).json({ error: 'Select at least one book file' });
+
+    const uploadable = new Set([...SUPPORTED, ...ARCHIVE_EXTENSIONS]);
+    const invalid = files.filter(file => !uploadable.has(path.extname(file.originalname).toLowerCase()));
+    if (invalid.length) return res.status(400).json({ error: `Unsupported format: ${invalid.map(file => file.originalname).join(', ')}` });
+
+    let discovered;
+    try { discovered = expandBookUploads(files); }
+    catch (error) { return res.status(400).json({ error: error.message }); }
+    if (!discovered.books.length) return res.status(400).json({ error: 'No supported books were found in the upload.' });
+
+    const added = [];
+    const errors = [];
+    for (const book of discovered.books) {
+      const bytes = book.load ? book.load() : book.buffer;
+      const md5 = crypto.createHash('md5').update(bytes).digest('hex');
+      try {
+        const result = await local.addBook({ buffer: bytes, md5, fileName: book.fileName });
+        added.push(result.item);
+      } catch (error) {
+        errors.push({ fileName: book.fileName, archiveName: book.archiveName, error: error.message });
+      }
+    }
+    if (errors.length && !added.length) return res.status(422).json({ error: `None of the books could be added: ${errors[0].error}`, errors });
+    return res.status(201).json({ added, errors, library: libraryPayload(store.get(library.id), false) });
+  }));
+
+  app.post('/api/v1/devices/kindle/scan', async (_req, res) => {
+    if (mtpScanPromise) return res.status(409).json({ error: 'A Kindle scan is already running', progress: mtpProgress });
+    mtpScanPromise = withMtpLock(() => kindle.scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } }));
+    try {
+      const result = await mtpScanPromise;
+      const library = store.saveScan(result);
+      mtpProgress = { phase: 'done', current: result.items.length, total: result.items.length };
+      return res.json(libraryPayload(library, true));
+    } catch (error) {
+      mtpProgress = { phase: 'error', current: 0, total: 0, error: error.message };
+      return res.status(500).json({ error: error.message });
+    } finally {
+      mtpScanPromise = null;
+    }
+  });
+
+  app.get('/api/v1/devices/kindle/scan/status', (_req, res) => res.json({ scanning: Boolean(mtpScanPromise), progress: mtpProgress }));
+  app.post('/api/v1/metadata/search', async (req, res) => {
+    const item = req.body || {};
+    if (!item.title && !item.isbn) return res.status(400).json({ error: 'Title or ISBN is required' });
+    try { return res.json(await enrichment.searchMetadataForItem(item)); }
+    catch (error) { return res.status(500).json({ error: error.message, items: [] }); }
+  });
+
+  // Share the single library store with the v2 router so v1 and v2 writes don't
+  // race on two separate in-memory instances over the same JSON file.
+  app.use('/api/v2/metadata', createMetadataRouter({ store }));
+  app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, lock: withMtpLock, upload: kindle.uploadBookToKindle }));
+
+  return { app, store, jobs, dataDir: DATA_DIR, security, withMtpLock };
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  const { app, store, security } = createApp();
+  const server = app.listen(PORT, security.host, () => {
+    const state = store.read();
+    const shownHost = security.host.includes(':') ? `[${security.host}]` : security.host;
+    console.log(`Kindred API listening at http://${shownHost}:${PORT}`);
+    console.log(`Allowed browser origins: ${[...security.allowedOrigins].join(', ')}`);
+    if (security.apiToken) console.log('API token required (KINDRED_API_TOKEN is set).');
+    console.log(`Kindred persistent state: ${store.stateFile}`);
+    console.log(`Remembered libraries: ${Object.keys(state.libraries || {}).length}; active: ${state.activeLibraryId || 'none'}`);
+  });
+  server.on('error', error => {
+    console.error(`Kindred API failed to listen on ${security.host}:${PORT}: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

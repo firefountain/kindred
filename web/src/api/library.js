@@ -85,6 +85,14 @@ export function inspectBooks(libraryId, files, options = {}) {
   });
 }
 
+export function addLocalBooks(libraryId, files, options = {}) {
+  const form = new FormData();
+  for (const file of files) form.append('books', file, file.name);
+  return apiRequest(`/api/v1/libraries/${libraryId}/books/local`, {
+    method: 'POST', body: form, signal: options.signal, fetch: options.fetch,
+  });
+}
+
 export function addBooks(libraryId, files, metadata, options = {}) {
   const form = new FormData();
   for (const file of files) form.append('books', file, file.name);

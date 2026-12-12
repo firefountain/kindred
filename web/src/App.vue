@@ -26,6 +26,7 @@ const activeType = ref('book');
 const view = ref('library');
 const filter = ref('');
 const saving = ref(false);
+const sending = ref(false);
 const metadataLoading = ref(false);
 const inspectorOpen = ref(false);
 const addingBooks = ref(false);
@@ -53,6 +54,7 @@ const filtered = computed(() => {
   });
 });
 const formatCount = computed(() => new Set(filtered.value.map(item => item.format)).size);
+const localLibraries = computed(() => libraries.value.filter(library => library.kind === 'local'));
 const activeLabel = computed(() => types.find(type => type.id === activeType.value)?.label || 'Library');
 
 function choose(item, libraryId = activeLibraryId.value) {
@@ -71,6 +73,22 @@ function isStillEditing(itemId, libraryId) {
 // Update the grid only when the item belongs to the library on screen.
 function replaceVisibleItem(item, libraryId) {
   if (item && libraryId === activeLibraryId.value) replaceItem(item);
+}
+async function sendToKindle() {
+  if (!selected.value || sending.value) return;
+  sending.value = true;
+  scanMessage.value = `Sending “${selected.value.title}” to Kindle…`;
+  try {
+    const response = await fetch(`/api/v1/store/items/${encodeURIComponent(selected.value.id)}/send`, { method: 'POST' });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || 'Send failed');
+    if (payload.item) replaceVisibleItem(payload.item, editingLibraryId.value);
+    scanMessage.value = `Sent “${selected.value.title}” to Kindle.`;
+  } catch (error) {
+    scanMessage.value = error.message;
+  } finally {
+    sending.value = false;
+  }
 }
 function closeEditor() {
   selected.value = null;
@@ -150,15 +168,15 @@ async function addBooks(event) {
   event.target.value = '';
   if (!files.length || !activeLibraryId.value) return;
   addingBooks.value = true;
-  scanMessage.value = `Reading metadata for ${files.length} book${files.length === 1 ? '' : 's'}…`;
+  scanMessage.value = `Adding ${files.length} book${files.length === 1 ? '' : 's'} to the local library…`;
   try {
-    const payload = await libraryApi.inspectBooks(activeLibraryId.value, files);
-    importFiles.value = files;
-    importDrafts.value = (payload.drafts || []).map(draft => clone(draft));
-    reviewingImport.value = true;
-    scanMessage.value = '';
+    const payload = await libraryApi.addLocalBooks(activeLibraryId.value, files);
+    items.value = payload.library?.items || items.value;
+    await refreshLibraryList();
+    const failed = payload.errors?.length || 0;
+    scanMessage.value = `Added ${payload.added.length} book${payload.added.length === 1 ? '' : 's'} to the local library${failed ? `; ${failed} failed` : ''}.`;
   } catch (error) {
-    scanMessage.value = error.message;
+    scanMessage.value = libraryApi.describeUploadError(error);
   } finally {
     addingBooks.value = false;
   }
@@ -216,14 +234,14 @@ onMounted(loadLibraries);
   <div class="shell">
     <aside class="sidebar">
       <div class="brand"><div class="logo"><BookOpen :size="22" /></div><div><strong>Kindred</strong><span>API-first library manager</span></div></div>
-      <div class="library-picker"><label>Library</label><select v-model="activeLibraryId" @change="openLibrary(activeLibraryId)"><option v-for="lib in libraries" :key="lib.id" :value="lib.id">{{ lib.name }} · {{ lib.itemCount }}</option></select></div>
+      <div class="library-picker"><label>Library</label><select v-model="activeLibraryId" @change="openLibrary(activeLibraryId)"><option v-for="lib in localLibraries" :key="lib.id" :value="lib.id">{{ lib.name }} · {{ lib.itemCount }}</option></select></div>
       <nav><button :class="{ 'nav-active': view === 'store' }" @click="view = 'store'"><ShoppingBag :size="18" /> Store</button><button v-for="type in types" :key="type.id" :class="{ 'nav-active': view === 'library' && activeType === type.id }" @click="view = 'library'; activeType = type.id"><component :is="type.icon" :size="18" /> {{ type.label }} <span>{{ counts[type.id] || 0 }}</span></button><button><Tags :size="18" /> Tags <span>{{ tagsCount }}</span></button></nav>
       <div class="device" :class="{ online: device.connected || activeLibrary }"><div class="device-icon"><Cable v-if="device.connected" :size="20"/><HardDrive v-else :size="20"/></div><div><strong>{{ activeLibrary?.name || 'No saved library' }}</strong><span>{{ device.connected ? `Connected · ${device.objectCount || 0} objects` : (activeLibrary ? `Offline · ${activeLibrary.itemCount || items.length} saved items` : 'Scan a Kindle once') }}</span></div></div>
     </aside>
 
     <main>
       <StoreView v-if="view === 'store'" @edit="editLocal" />
-      <header v-if="view === 'library'"><div><h1>{{ activeLabel }}</h1><p>{{ activeLibrary ? `${activeLibrary.name} · available offline` : 'Scan a Kindle to create a remembered library.' }}</p></div><div class="header-actions"><input ref="addBooksInput" type="file" accept=".epub,.mobi,.azw,.azw3,.pdf,.kfx" multiple hidden @change="addBooks" /><input ref="goodreadsInput" type="file" accept=".csv,text/csv" hidden @change="importGoodreads" /><button v-if="activeLibrary" class="primary" :disabled="addingBooks || loading || scanning" @click="addBooksInput?.click()"><UploadCloud :size="17" :class="{ spin: addingBooks }" /> {{ addingBooks ? 'Adding…' : 'Add books' }}</button><button v-if="activeLibrary" class="secondary" :disabled="goodreadsImporting" @click="goodreadsInput?.click()"><UploadCloud :size="17" /> {{ goodreadsImporting ? 'Importing…' : 'Import Goodreads export' }}</button><button v-if="activeLibrary" class="secondary" :disabled="syncing || loading || scanning" @click="syncMetadataToKindle"><UploadCloud :size="17" :class="{ spin: syncing }" /> {{ syncing ? 'Syncing…' : 'Sync Calibre catalogue' }}</button><button v-if="activeLibrary" class="secondary" :disabled="enriching" @click="enrichMissing"><Sparkles :size="17" :class="{ spin: enriching }" /> {{ enriching ? `${enrichmentJob.current}/${enrichmentJob.total}` : 'Fill metadata holes' }}</button><button class="secondary" :disabled="scanning || loading" @click="scanKindle"><RefreshCw :size="17" :class="{ spin: scanning }" /> {{ scanning ? 'Scanning…' : 'Scan Kindle' }}</button></div></header>
+      <header v-if="view === 'library'"><div><h1>{{ activeLabel }}</h1><p>{{ activeLibrary ? `${activeLibrary.name} · available offline` : 'Your local books.' }}</p></div><div class="header-actions"><input ref="addBooksInput" type="file" accept=".epub,.mobi,.azw,.azw3,.pdf,.kfx" multiple hidden @change="addBooks" /><input ref="goodreadsInput" type="file" accept=".csv,text/csv" hidden @change="importGoodreads" /><button v-if="activeLibrary" class="primary" :disabled="addingBooks || loading || scanning" @click="addBooksInput?.click()"><UploadCloud :size="17" :class="{ spin: addingBooks }" /> {{ addingBooks ? 'Adding…' : 'Add books' }}</button><button v-if="activeLibrary" class="secondary" :disabled="goodreadsImporting" @click="goodreadsInput?.click()"><UploadCloud :size="17" /> {{ goodreadsImporting ? 'Importing…' : 'Import Goodreads export' }}</button><button v-if="activeLibrary" class="secondary" :disabled="syncing || loading || scanning" @click="syncMetadataToKindle"><UploadCloud :size="17" :class="{ spin: syncing }" /> {{ syncing ? 'Syncing…' : 'Sync Calibre catalogue' }}</button><button v-if="activeLibrary" class="secondary" :disabled="enriching" @click="enrichMissing"><Sparkles :size="17" :class="{ spin: enriching }" /> {{ enriching ? `${enrichmentJob.current}/${enrichmentJob.total}` : 'Fill metadata holes' }}</button><button class="secondary" :disabled="scanning || loading" @click="scanKindle"><RefreshCw :size="17" :class="{ spin: scanning }" /> {{ scanning ? 'Scanning…' : 'Scan Kindle' }}</button></div></header>
       <section v-if="view === 'library'" class="toolbar"><label><Search :size="18"/><input v-model="filter" :placeholder="`Search ${activeLabel.toLowerCase()}, authors, tags…`" /></label><div class="summary"><span>{{ filtered.length }} items</span><span>{{ formatCount }} formats</span></div></section>
       <section v-if="view === 'library' && loadError" class="empty load-error" role="alert"><div><Database :size="38"/><h2>Kindred could not load your libraries</h2><p>{{ loadError }}</p><button class="secondary" :disabled="loading" @click="loadLibraries">Retry</button></div></section>
       <section v-else-if="view === 'library' && !activeLibrary" class="empty"><div><Cable :size="38"/><h2>No saved library yet</h2><p>Connect and unlock a Kindle, close OpenMTP, then scan it once. Kindred will remember it afterwards.</p><p v-if="scanMessage"><code>{{ scanMessage }}</code></p></div></section>
@@ -247,6 +265,8 @@ onMounted(loadLibraries);
       :saving="saving"
       :metadata-loading="metadataLoading"
       :inspector-open="inspectorOpen"
+      :can-send="activeLibrary?.kind === 'local'"
+      :sending="sending"
       :library-id="editingLibraryId"
       @close="closeEditor"
       @save="save"
@@ -254,6 +274,7 @@ onMounted(loadLibraries);
       @open-inspector="openInspector"
       @close-inspector="closeInspector"
       @apply-inspector="applyInspector"
+      @send="sendToKindle"
     />
   </div>
 </template>

@@ -68,6 +68,10 @@ export function prepareReviewedBook(book, review = {}, options = {}) {
 }
 
 export function matchReviewedMetadata(books, reviews = []) {
+  // Ignore anything that is not a review object (null, strings, arrays) rather
+  // than crashing on `review.sha256`; the route rejects such payloads first.
+  reviews = (Array.isArray(reviews) ? reviews : [])
+    .filter(review => review && typeof review === 'object' && !Array.isArray(review));
   const byHash = new Map(
     reviews
       .filter(review => review.sha256)

@@ -57,6 +57,18 @@ pnpm dev
 
 Open `http://localhost:4310`. The API listens on `http://localhost:4311`.
 
+### Server configuration
+
+The API has no user accounts, so it is locked down by default:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `4311` | API port. |
+| `KINDRED_HOST` | `127.0.0.1` | Interface to bind. Set `0.0.0.0` only on a trusted network, together with `KINDRED_API_TOKEN`. While bound to loopback, requests whose `Host` is not a loopback name (or an allowed origin's host) are refused, which blocks DNS-rebinding pages. |
+| `KINDRED_ALLOWED_ORIGINS` | `http://localhost:4310,http://127.0.0.1:4310` | Comma-separated browser origins allowed by CORS. Any non-GET/HEAD/OPTIONS request carrying an `Origin` outside this list gets `403` (form/multipart posts skip CORS preflight). Requests without an `Origin` (curl, scripts) are unaffected; the Vite dev proxy forwards the web app's own origin, which is allowed. |
+| `KINDRED_API_TOKEN` | unset | When set, every `/api` request must send `Authorization: Bearer <token>` (otherwise `401`). The web app does not send it by itself. |
+| `KINDRED_DATA_DIR` | OS app-data folder | Where `kindred-state.json` and backups live. An unreadable state file is moved to `kindred-state.json.corrupt-<timestamp>` (with a loud log line) instead of being overwritten. |
+
 ## Test
 
 ```bash

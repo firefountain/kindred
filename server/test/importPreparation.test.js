@@ -73,3 +73,11 @@ test('matches reviewed metadata by hash before archive origin', () => {
 
   assert.equal(matches[0].review.title, 'Hash match');
 });
+
+test('matchReviewedMetadata ignores null and non-object review entries', async () => {
+  const { matchReviewedMetadata } = await import('../src/importPreparation.js');
+  const books = [{ sha256: 'abc', fileName: 'a.epub', archiveName: null }];
+  const paired = matchReviewedMetadata(books, [null, 'x', 7, { sha256: 'abc', title: 'T' }]);
+  assert.equal(paired[0].review.title, 'T');
+  assert.deepEqual(matchReviewedMetadata(books, null)[0].review, null);
+});

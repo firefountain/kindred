@@ -1,6 +1,27 @@
 import { createMetadataService } from '@kindred/metadata-service';
 
+// Bounded LRU: Map iteration order is insertion order, so re-inserting on a
+// hit keeps recently used entries at the end and the oldest at the front.
+const METADATA_CACHE_TTL_MS = 30 * 60_000;
+const METADATA_CACHE_MAX = 500;
 const metadataCache = new Map();
+
+function cacheGet(key, now = Date.now()) {
+  const cached = metadataCache.get(key);
+  if (!cached) return undefined;
+  metadataCache.delete(key);
+  if (now - cached.at >= METADATA_CACHE_TTL_MS) return undefined;
+  metadataCache.set(key, cached);
+  return cached.value;
+}
+
+function cacheSet(key, value, now = Date.now()) {
+  metadataCache.delete(key);
+  metadataCache.set(key, { at: now, value });
+  while (metadataCache.size > METADATA_CACHE_MAX) metadataCache.delete(metadataCache.keys().next().value);
+}
+
+export const __metadataCacheForTests = { get: cacheGet, set: cacheSet, size: () => metadataCache.size, clear: () => metadataCache.clear(), max: METADATA_CACHE_MAX };
 
 // Map package provider ids to the human labels the UI already displays.
 const PROVIDER_LABELS = {
@@ -126,8 +147,8 @@ export async function searchMetadataForItem(item) {
   if (!lookup.title && !lookup.isbn) return { items: [], errors: [], providers: [] };
 
   const cacheKey = JSON.stringify(lookup);
-  const cached = metadataCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < 30 * 60_000) return cached.value;
+  const cached = cacheGet(cacheKey);
+  if (cached) return cached;
 
   const search = await getService().search({
     title: lookup.title,
@@ -149,7 +170,7 @@ export async function searchMetadataForItem(item) {
     providers: (search.providers || []).map(provider => label(provider.providerId)),
     query: lookup,
   };
-  metadataCache.set(cacheKey, { at: Date.now(), value });
+  cacheSet(cacheKey, value);
   return value;
 }
 

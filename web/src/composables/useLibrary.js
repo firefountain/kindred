@@ -52,7 +52,8 @@ export function useLibrary(options = {}) {
     try {
       const payload = await api.listLibraries();
       libraries.value = payload.libraries || [];
-      activeLibraryId.value = payload.activeLibraryId || libraries.value[0]?.id || '';
+      const local = libraries.value.find(library => library.kind === 'local');
+      activeLibraryId.value = local?.id || payload.activeLibraryId || libraries.value[0]?.id || '';
     } catch (error) {
       loadError.value = `Could not load libraries: ${error.message}`;
       scanMessage.value = loadError.value;
@@ -95,13 +96,14 @@ export function useLibrary(options = {}) {
     scanMessage.value = 'Opening Kindle over MTP…';
     try {
       const payload = await api.scanKindle();
-      // The scanned Kindle library becomes active and supersedes any open()
-      // still in flight.
+      // The Kindle is a sync target now: keep the local shelf on screen and
+      // just record the device state from the scan.
       openSequence += 1;
       loading.value = false;
-      applyLibraryPayload(payload);
-      device.value = payload.device || { connected: true };
       await refreshLibraryList();
+      const local = libraries.value.find(library => library.kind === 'local');
+      if (local) await open(local.id, false);
+      device.value = payload.device || { connected: true };
       scanMessage.value = '';
     } catch (error) {
       scanMessage.value = error.message;

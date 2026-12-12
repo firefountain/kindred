@@ -1,8 +1,6 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
-import { BookOpen, Check, Download, Loader2, Send, Trash2, KeyRound, Search, X } from 'lucide-vue-next';
-
-const emit = defineEmits(['edit']);
+import { BookOpen, Check, Download, Loader2, KeyRound, Search, X } from 'lucide-vue-next';
 
 const status = ref({ configured: false, keyConfigured: false, reachable: false });
 const keyInput = ref('');
@@ -14,7 +12,6 @@ const results = ref([]);
 const message = ref('');
 const downloads = ref([]);
 const tracked = ref({});
-const shelf = ref([]);
 let poller = null;
 
 const configured = computed(() => Boolean(status.value.keyConfigured));
@@ -42,13 +39,6 @@ async function call(path, options = {}) {
 
 async function loadStatus() {
   try { status.value = await call('/status'); } catch { /* offline */ }
-}
-
-async function loadShelf() {
-  try {
-    const payload = await call('/../libraries/lib_local').catch(() => null);
-    shelf.value = payload?.items || [];
-  } catch { /* none */ }
 }
 
 async function saveKey() {
@@ -104,29 +94,16 @@ async function pollDownloads() {
   const active = downloads.value.some(job => job.status === 'queued' || job.status === 'downloading');
   if (!active) {
     stopPolling();
-    const shelfIds = new Set(shelf.value.map(item => item.id));
     for (const job of downloads.value) {
       if (job.status === 'done') delete tracked.value[job.md5];
-      if (job.status === 'failed') { message.value = job.error || 'Download failed'; }
+      if (job.status === 'failed') message.value = job.error || 'Download failed';
     }
-    if (downloads.value.some(job => job.status === 'done')) await loadShelf();
-    void shelfIds;
+    await loadStatus();
   }
 }
 
 function startPolling() { if (!poller) poller = setInterval(pollDownloads, 1200); pollDownloads(); }
 function stopPolling() { clearInterval(poller); poller = null; }
-
-async function remove(item) {
-  try { await call(`/items/${item.id}`, { method: 'DELETE' }); await loadShelf(); }
-  catch (error) { message.value = error.message; }
-}
-
-async function send(item) {
-  message.value = `Sending “${item.title}” to Kindle…`;
-  try { await call(`/items/${item.id}/send`, { method: 'POST' }); message.value = `Sent “${item.title}” to Kindle.`; }
-  catch (error) { message.value = error.message; }
-}
 
 function formatBytes(value) {
   if (!value) return '';
@@ -137,7 +114,7 @@ function formatBytes(value) {
   return `${size.toFixed(size >= 10 || unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
-onMounted(() => { loadStatus(); loadShelf(); startPolling(); });
+onMounted(() => { loadStatus(); startPolling(); });
 onBeforeUnmount(stopPolling);
 </script>
 
@@ -206,27 +183,6 @@ onBeforeUnmount(stopPolling);
       </div>
     </section>
 
-    <section class="shelf">
-      <h2>Local shelf <span>{{ shelf.length }}</span></h2>
-      <p v-if="!shelf.length" class="muted">Nothing on the shelf yet.</p>
-      <div class="grid">
-        <article v-for="item in shelf" :key="item.id" class="result">
-          <button class="cover" :style="item.coverUrl ? { backgroundImage: `url(${item.coverUrl})` } : {}" @click="emit('edit', item)">
-            <BookOpen v-if="!item.coverUrl" :size="26" />
-          </button>
-          <div class="info" @click="emit('edit', item)">
-            <h3>{{ item.title }}</h3>
-            <p>{{ item.authors?.join(', ') }}</p>
-            <small>{{ [item.format, formatBytes(item.size)].filter(Boolean).join(' · ') }}</small>
-            <small v-if="item.sync?.status === 'sent'" class="sent">Sent to Kindle</small>
-          </div>
-          <div class="actions">
-            <button class="icon" title="Send to Kindle" @click="send(item)"><Send :size="16" /></button>
-            <button class="icon" title="Remove" @click="remove(item)"><Trash2 :size="16" /></button>
-          </div>
-        </article>
-      </div>
-    </section>
   </div>
 </template>
 

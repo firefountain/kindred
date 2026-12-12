@@ -21,7 +21,7 @@ function writeSettings(dataDir, settings) {
   try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
 }
 
-async function fetchImage(url) {
+export async function fetchImage(url) {
   const response = await fetch(url, { signal: AbortSignal.timeout(12_000) });
   if (!response.ok) throw new Error(`Cover returned ${response.status}`);
   const type = response.headers.get('content-type') || '';

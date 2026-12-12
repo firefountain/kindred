@@ -100,3 +100,45 @@ test('enforces total expanded size', () => {
     /total uncompressed size limit/,
   );
 });
+
+function patchCentralSizes(buffer, { size, compressedSize } = {}) {
+  const out = Buffer.from(buffer);
+  for (let offset = 0; offset + 4 <= out.length; offset += 1) {
+    const signature = out.readUInt32LE(offset);
+    if (signature === 0x02014b50) {
+      if (compressedSize != null) out.writeUInt32LE(compressedSize, offset + 20);
+      if (size != null) out.writeUInt32LE(size, offset + 24);
+    } else if (signature === 0x04034b50) {
+      if (compressedSize != null) out.writeUInt32LE(compressedSize, offset + 18);
+      if (size != null) out.writeUInt32LE(size, offset + 22);
+    }
+  }
+  return out;
+}
+
+test('rejects an entry that declares size 0 but carries compressed bytes', () => {
+  const zip = new AdmZip();
+  zip.addFile('bomb.epub', Buffer.alloc(64 * 1024, 0x41));
+  const bytes = patchCentralSizes(zip.toBuffer(), { size: 0 });
+  assert.throws(() => expandBookUploads([upload('bomb.zip', bytes)]), /inconsistent size headers/);
+});
+
+test('caps inflation at the declared size even when the header lies', () => {
+  const zip = new AdmZip();
+  zip.addFile('bomb.epub', Buffer.alloc(256 * 1024, 0x41));
+  const original = zip.toBuffer();
+  const compressedSize = zip.getEntries()[0].header.compressedSize;
+  // Claim the entry is only a little bigger than its compressed form.
+  const bytes = patchCentralSizes(original, { size: compressedSize * 2 });
+  assert.throws(() => expandBookUploads([upload('bomb.zip', bytes)]), /inflates beyond its declared size|does not match its declared size/);
+});
+
+test('enforces the total uncompressed budget before inflating later entries', () => {
+  const zip = new AdmZip();
+  zip.addFile('a.epub', Buffer.from('a'.repeat(600)));
+  zip.addFile('b.epub', Buffer.from('b'.repeat(600)));
+  assert.throws(
+    () => expandBookUploads([upload('books.zip', zip.toBuffer())], { maxTotalBytes: 1000 }),
+    /total uncompressed size limit/,
+  );
+});
