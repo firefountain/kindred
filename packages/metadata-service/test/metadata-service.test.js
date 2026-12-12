@@ -61,6 +61,26 @@ test('queries providers concurrently and resolves metadata', async () => {
   assert.equal(result.errors.length, 0);
 });
 
+test('resolves from the query-matching hit when a provider returns several books', async () => {
+  const registry = registryWith({
+    id: 'googleBooks',
+    priority: 650,
+    async search() {
+      return [
+        { providerId: 'googleBooks', confidence: 0.95, metadata: { title: 'The Zombie Survival Guide', authors: ['Max Brooks'], publisher: 'Three Rivers Press' } },
+        { providerId: 'googleBooks', confidence: 0.7, metadata: { title: 'World War Z', authors: ['Max Brooks'], publisher: 'Crown' } },
+      ];
+    },
+  });
+
+  const service = createMetadataService({ registry });
+  const result = await service.search({ title: 'World War Z', authors: ['Max Brooks'] });
+
+  assert.equal(result.candidates.length, 2);
+  assert.equal(result.resolution.metadata.title, 'World War Z');
+  assert.equal(result.resolution.metadata.publisher, 'Crown');
+});
+
 test('isolates provider failures', async () => {
   const registry = registryWith(
     {
@@ -184,8 +204,18 @@ test('supports an injected fetch for default providers', () => {
     }),
   });
 
+  // registry.list() is ordered by descending priority.
   assert.deepEqual(
     service.registry.list().map(provider => provider.id),
-    ['openLibrary', 'googleBooks'],
+    ['openLibrary', 'googleBooks', 'libraryOfCongress', 'crossref'],
   );
+});
+
+test('registers ISBNdb only when an API key is provided', () => {
+  const fetchStub = async () => ({ ok: true, async json() { return { docs: [], items: [] }; } });
+  const withoutKey = createMetadataService({ fetch: fetchStub });
+  assert.equal(withoutKey.registry.list().some(provider => provider.id === 'isbnDb'), false);
+
+  const withKey = createMetadataService({ fetch: fetchStub, isbnDb: { apiKey: 'test-key' } });
+  assert.equal(withKey.registry.list().some(provider => provider.id === 'isbnDb'), true);
 });

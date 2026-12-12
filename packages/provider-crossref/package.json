@@ -1,5 +1,5 @@
 {
-  "name": "@kindred/library-core",
+  "name": "@kindred/provider-crossref",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,6 +8,7 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@kindred/metadata-core": "workspace:*"
+    "@kindred/metadata-core": "workspace:*",
+    "@kindred/plugin-core": "workspace:*"
   }
 }

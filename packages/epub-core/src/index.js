@@ -1,12 +1,18 @@
 import AdmZip from 'adm-zip';
 import { XMLBuilder, XMLParser } from 'fast-xml-parser';
 
-const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_' });
+const parser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  // Round-trip XML comments instead of silently dropping them on writeback.
+  commentPropName: '#comment',
+});
 const builder = new XMLBuilder({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
   format: true,
   suppressEmptyNode: false,
+  commentPropName: '#comment',
 });
 
 const asArray = value => value == null ? [] : Array.isArray(value) ? value : [value];
@@ -160,7 +166,16 @@ export function writeEpub(input, patch, options = {}) {
   const metadata = packageNode.metadata || (packageNode.metadata = {});
 
   setValue(metadata, 'dc:title', patch.title);
-  if (patch.authors !== undefined) metadata['dc:creator'] = unique(patch.authors);
+  if (patch.authors !== undefined) {
+    const nextAuthors = unique(patch.authors);
+    const currentAuthors = asArray(metadata['dc:creator']).map(text).map(clean);
+    const unchanged =
+      nextAuthors.length === currentAuthors.length &&
+      nextAuthors.every((name, index) => name === currentAuthors[index]);
+    // Only rewrite dc:creator when the names actually change; otherwise keep the
+    // original nodes so opf:role / opf:file-as / id attributes survive.
+    if (!unchanged) metadata['dc:creator'] = nextAuthors;
+  }
   setValue(metadata, 'dc:language', patch.language);
   setValue(metadata, 'dc:publisher', patch.publisher);
   setValue(metadata, 'dc:description', patch.description);
@@ -169,11 +184,28 @@ export function writeEpub(input, patch, options = {}) {
   }
 
   if (patch.isbn !== undefined) {
-    const identifiers = asArray(metadata['dc:identifier'])
-      .filter(identifier => !normalizeIsbn(text(identifier)));
     const isbn = normalizeIsbn(patch.isbn);
-    if (isbn) identifiers.push(isbn);
-    metadata['dc:identifier'] = identifiers;
+    const identifiers = asArray(metadata['dc:identifier']);
+    const uniqueIdRef = packageNode['@_unique-identifier'];
+    const existingIndex = identifiers.findIndex(identifier => normalizeIsbn(text(identifier)));
+    if (isbn) {
+      if (existingIndex >= 0) {
+        const existing = identifiers[existingIndex];
+        // Update the text in place so the element's id (which the package's
+        // unique-identifier may reference) and any other attributes are kept.
+        if (existing && typeof existing === 'object' && !Array.isArray(existing)) existing['#text'] = isbn;
+        else identifiers[existingIndex] = isbn;
+      } else {
+        identifiers.push(isbn);
+      }
+      metadata['dc:identifier'] = identifiers;
+    } else {
+      // Clearing the ISBN: drop ISBN identifiers, but never remove the element
+      // the package's unique-identifier points at (that would dangle the ref).
+      metadata['dc:identifier'] = identifiers.filter(identifier =>
+        !normalizeIsbn(text(identifier)) ||
+        (uniqueIdRef && identifier?.['@_id'] === uniqueIdRef));
+    }
   }
 
   if (patch.series !== undefined || patch.seriesIndex !== undefined) {

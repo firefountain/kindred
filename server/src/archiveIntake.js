@@ -1,6 +1,15 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
+
+// Multer may buffer an upload in memory (file.buffer) or stream it to a temp
+// file (file.path). Read whichever is present.
+function uploadBytes(file) {
+  if (file.buffer) return file.buffer;
+  if (file.path) return fs.readFileSync(file.path);
+  throw new Error(`Upload ${file.originalname || ''} has neither buffer nor path.`);
+}
 
 export const BOOK_EXTENSIONS = new Set([
   '.epub', '.mobi', '.azw', '.azw3', '.kfx', '.pdf',
@@ -50,7 +59,14 @@ function isJunkPath(value) {
 function directUpload(file) {
   const extension = path.extname(file.originalname).toLowerCase();
   if (!BOOK_EXTENSIONS.has(extension)) return null;
-  const buffer = Buffer.from(file.buffer);
+  // Hash once up front for dedupe; load the bytes lazily at upload time so we
+  // don't hold every book in memory simultaneously (a disk-streamed upload is
+  // re-read from file.path only when actually sent to the device).
+  const bytes = uploadBytes(file);
+  const digest = sha256(bytes);
+  const size = bytes.byteLength;
+  const memory = file.buffer ? Buffer.from(file.buffer) : null;
+  const diskPath = file.path || null;
   return {
     originalUploadName: file.originalname,
     fileName: path.basename(file.originalname),
@@ -58,16 +74,16 @@ function directUpload(file) {
     archivePath: null,
     extension,
     format: extension.slice(1).toUpperCase(),
-    size: buffer.byteLength,
-    sha256: sha256(buffer),
-    buffer,
+    size,
+    sha256: digest,
+    load: () => memory ?? fs.readFileSync(diskPath),
   };
 }
 
 function zipUploads(file, limits, summary) {
   let zip;
   try {
-    zip = new AdmZip(file.buffer);
+    zip = new AdmZip(uploadBytes(file));
   } catch (error) {
     throw new Error(`Invalid ZIP archive ${file.originalname}: ${error.message}`);
   }
@@ -123,7 +139,9 @@ function zipUploads(file, limits, summary) {
       format: extension.slice(1).toUpperCase(),
       size: buffer.byteLength,
       sha256: sha256(buffer),
-      buffer,
+      // Decompress lazily from the in-memory archive at upload time so only one
+      // extracted book is held at once, not the whole expanded archive.
+      load: () => entry.getData(),
     });
   }
 

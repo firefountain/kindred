@@ -1,35 +1,33 @@
 <script setup>
-import { computed, onMounted, ref, toRaw } from 'vue';
-import { BookOpen, Cable, Check, Database, FileText, HardDrive, Library, Newspaper, RefreshCw, Search, Sparkles, Tags, UploadCloud, X } from 'lucide-vue-next';
-import MetadataInspector from './components/MetadataInspector.vue';
+import { computed, onMounted, ref } from 'vue';
+import { BookOpen, Cable, Database, FileText, HardDrive, Library, Newspaper, RefreshCw, Search, Sparkles, Tags, UploadCloud } from 'lucide-vue-next';
+import ItemEditDrawer from './components/ItemEditDrawer.vue';
+import ImportReviewModal from './components/ImportReviewModal.vue';
 import { metadataStore } from './stores/metadata.js';
+import { useLibrary } from './composables/useLibrary.js';
+import * as libraryApi from './api/library.js';
 
-const items = ref([]);
-const libraries = ref([]);
-const activeLibraryId = ref('');
-const activeLibrary = ref(null);
-const device = ref({ connected: false });
+const library = useLibrary();
+const {
+  items, libraries, activeLibraryId, activeLibrary, device,
+  loading, syncing, goodreadsImporting, scanMessage, enrichmentJob, enriching,
+  clone, replaceItem, loadLibraries, refreshLibraryList, open: openLibrary,
+  scan: scanKindle, importGoodreads: runGoodreadsImport, syncToKindle, enrichMissing,
+} = library;
+
+// UI-local state (selection, inspector, import review).
 const selected = ref(null);
 const activeType = ref('book');
 const filter = ref('');
-const loading = ref(false);
 const saving = ref(false);
-const metadataResults = ref([]);
 const metadataLoading = ref(false);
-const metadataErrors = ref([]);
-const metadataProviders = ref([]);
 const inspectorOpen = ref(false);
-const tagInput = ref('');
-const scanMessage = ref('');
-const enrichmentJob = ref(null);
-const syncing = ref(false);
-const goodreadsImporting = ref(false);
-const goodreadsInput = ref(null);
-const addBooksInput = ref(null);
 const addingBooks = ref(false);
 const importDrafts = ref([]);
 const importFiles = ref([]);
 const reviewingImport = ref(false);
+const addBooksInput = ref(null);
+const goodreadsInput = ref(null);
 
 const types = [
   { id: 'book', label: 'Books', icon: BookOpen },
@@ -50,71 +48,14 @@ const filtered = computed(() => {
 });
 const formatCount = computed(() => new Set(filtered.value.map(item => item.format)).size);
 const activeLabel = computed(() => types.find(type => type.id === activeType.value)?.label || 'Library');
-const enriching = computed(() => enrichmentJob.value && ['queued', 'running'].includes(enrichmentJob.value.status));
-
-function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(toRaw(value))); }
-
-async function loadLibraries() {
-  const response = await fetch('/api/v1/libraries');
-  const payload = await response.json();
-  libraries.value = payload.libraries || [];
-  activeLibraryId.value = payload.activeLibraryId || libraries.value[0]?.id || '';
-  if (activeLibraryId.value) await openLibrary(activeLibraryId.value, false);
-}
-
-async function openLibrary(id, persist = true) {
-  if (!id) return;
-  loading.value = true;
-  try {
-    const response = await fetch(`/api/v1/libraries/${id}${persist ? '/open' : ''}`, { method: persist ? 'POST' : 'GET' });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || 'Unable to open library');
-    activeLibraryId.value = id;
-    activeLibrary.value = payload.library;
-    items.value = payload.items || [];
-    device.value = payload.device || { connected: false };
-    if (selected.value) selected.value = clone(items.value.find(item => item.id === selected.value.id) || null);
-  } catch (error) {
-    scanMessage.value = error.message;
-  } finally { loading.value = false; }
-}
-
-async function scanKindle() {
-  loading.value = true;
-  scanMessage.value = 'Opening Kindle over MTP…';
-  try {
-    const response = await fetch('/api/v1/devices/kindle/scan', { method: 'POST' });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || 'Kindle scan failed');
-    activeLibrary.value = payload.library;
-    activeLibraryId.value = payload.library.id;
-    items.value = payload.items || [];
-    device.value = payload.device || { connected: true };
-    await refreshLibraryList();
-    scanMessage.value = '';
-  } catch (error) { scanMessage.value = error.message; }
-  finally { loading.value = false; }
-}
-
-async function refreshLibraryList() {
-  const response = await fetch('/api/v1/libraries');
-  const payload = await response.json();
-  libraries.value = payload.libraries || [];
-}
 
 function choose(item) {
   selected.value = clone(item);
-  metadataResults.value = [];
-  metadataErrors.value = [];
-  metadataProviders.value = [];
   inspectorOpen.value = false;
   metadataStore.clear();
-  tagInput.value = '';
 }
 function closeEditor() {
   selected.value = null;
-  metadataResults.value = [];
-  metadataErrors.value = [];
   inspectorOpen.value = false;
   metadataStore.clear();
 }
@@ -145,36 +86,37 @@ async function save() {
   saving.value = true;
   scanMessage.value = 'Saving locally and writing metadata.calibre to Kindle…';
   try {
-    const response = await fetch(`/api/v1/libraries/${activeLibraryId.value}/items/${selected.value.id}?sync=true`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selected.value),
-    });
-    const payload = await response.json();
-    if (!response.ok && response.status !== 207) throw new Error(payload.error || 'Unable to save metadata');
-    const index = items.value.findIndex(item => item.id === selected.value.id);
-    if (index >= 0) items.value[index] = clone(payload.item);
+    const payload = await libraryApi.saveItem(activeLibraryId.value, selected.value.id, selected.value, { sync: true });
+    replaceItem(payload.item);
     selected.value = clone(payload.item);
     if (payload.sync?.verified) {
-      scanMessage.value = `Saved and verified ${payload.sync.verifiedEntries || payload.sync.changedEntries || 1} catalogue entr${(payload.sync.verifiedEntries || payload.sync.changedEntries || 1) === 1 ? 'y' : 'ies'} on Kindle.`;
+      const n = payload.sync.verifiedEntries || payload.sync.changedEntries || 1;
+      scanMessage.value = `Saved and verified ${n} catalogue entr${n === 1 ? 'y' : 'ies'} on Kindle.`;
     } else if (payload.warning) {
       scanMessage.value = payload.warning;
     } else {
       scanMessage.value = 'Saved locally.';
     }
   } catch (error) {
+    // 207 (partial sync) returns a body but apiRequest treats non-2xx as an
+    // error; surface its message, consistent with every other action.
     scanMessage.value = error.message;
-  } finally { saving.value = false; }
+  } finally {
+    saving.value = false;
+  }
 }
 
 async function refreshSelectedMetadata() {
   metadataLoading.value = true;
   try {
-    const response = await fetch(`/api/v1/libraries/${activeLibraryId.value}/items/${selected.value.id}/enrich`, { method: 'POST' });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || 'Unable to enrich metadata');
+    const payload = await libraryApi.enrichItem(activeLibraryId.value, selected.value.id);
     selected.value = clone(payload.item);
-    const index = items.value.findIndex(item => item.id === payload.item.id);
-    if (index >= 0) items.value[index] = clone(payload.item);
-  } finally { metadataLoading.value = false; }
+    replaceItem(payload.item);
+  } catch (error) {
+    scanMessage.value = error.message;
+  } finally {
+    metadataLoading.value = false;
+  }
 }
 
 async function addBooks(event) {
@@ -184,11 +126,7 @@ async function addBooks(event) {
   addingBooks.value = true;
   scanMessage.value = `Reading metadata for ${files.length} book${files.length === 1 ? '' : 's'}…`;
   try {
-    const form = new FormData();
-    for (const file of files) form.append('books', file, file.name);
-    const response = await fetch(`/api/v1/libraries/${activeLibraryId.value}/books/inspect`, { method: 'POST', body: form });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || 'Unable to inspect books');
+    const payload = await libraryApi.inspectBooks(activeLibraryId.value, files);
     importFiles.value = files;
     importDrafts.value = (payload.drafts || []).map(draft => clone(draft));
     reviewingImport.value = true;
@@ -211,15 +149,8 @@ async function sendReviewedBooks() {
   addingBooks.value = true;
   scanMessage.value = `Sending ${importFiles.value.length} reviewed book${importFiles.value.length === 1 ? '' : 's'} to Kindle…`;
   try {
-    const form = new FormData();
-    for (const file of importFiles.value) form.append('books', file, file.name);
-    form.append('metadata', JSON.stringify(importDrafts.value));
-    const response = await fetch(`/api/v1/libraries/${activeLibraryId.value}/books`, { method: 'POST', body: form });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || 'Unable to add books');
-    activeLibrary.value = payload.library.library;
-    items.value = payload.library.items || [];
-    device.value = payload.library.device || device.value;
+    const payload = await libraryApi.addBooks(activeLibraryId.value, importFiles.value, importDrafts.value);
+    library.applyLibraryPayload(payload.library);
     await refreshLibraryList();
     const failed = payload.errors?.length || 0;
     scanMessage.value = `Added ${payload.added.length} reviewed book${payload.added.length === 1 ? '' : 's'} to Kindle${failed ? `; ${failed} failed` : ''}.`;
@@ -235,81 +166,21 @@ async function importGoodreads(event) {
   const file = event.target.files?.[0];
   event.target.value = '';
   if (!file || !activeLibraryId.value) return;
-  goodreadsImporting.value = true;
-  scanMessage.value = 'Importing Goodreads shelves and reading data…';
-  try {
-    const csv = await file.text();
-    const response = await fetch(`/api/v1/libraries/${activeLibraryId.value}/imports/goodreads`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ csv }),
-    });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || 'Unable to import Goodreads export');
-    items.value = payload.library.items || [];
-    activeLibrary.value = payload.library.library;
-    const { matched, unmatched } = payload.summary;
-    scanMessage.value = `Goodreads imported: ${matched} matched, ${unmatched} unmatched.`;
-  } catch (error) {
-    scanMessage.value = error.message;
-  } finally {
-    goodreadsImporting.value = false;
-  }
+  const csv = await file.text();
+  await runGoodreadsImport(csv);
 }
 
-async function syncMetadataToKindle() {
-  if (!activeLibraryId.value || syncing.value) return;
-  syncing.value = true;
-  scanMessage.value = 'Preparing Calibre catalogue sync preview…';
-  try {
-    const previewResponse = await fetch(`/api/v1/libraries/${activeLibraryId.value}/sync-preview`, { method: 'POST' });
-    const previewPayload = await previewResponse.json();
-    if (!previewResponse.ok) throw new Error(previewPayload.error || 'Unable to preview Kindle sync');
-    const preview = previewPayload.preview;
-    if (!preview.changedEntries) {
-      scanMessage.value = `Nothing to sync. ${preview.skippedEntries || 0} unmatched Calibre entries.`;
-      return;
-    }
-    const approved = window.confirm(
-      `Write ${preview.changedEntries} changed entr${preview.changedEntries === 1 ? 'y' : 'ies'} to metadata.calibre on the connected Kindle?\n\n`
-      + `${preview.skippedEntries || 0} books cannot be matched. A local backup will be created before writing.`,
-    );
-    if (!approved) { scanMessage.value = 'Kindle metadata sync cancelled.'; return; }
-    scanMessage.value = 'Writing and verifying metadata.calibre on Kindle…';
-    const response = await fetch(`/api/v1/libraries/${activeLibraryId.value}/sync`, { method: 'POST' });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || 'Unable to sync metadata to Kindle');
-    if (!payload.result.verified) throw new Error('The Kindle did not verify the written catalogue.');
-    scanMessage.value = `Verified ${payload.result.changedEntries} Calibre catalogue changes on Kindle. Kindle display metadata is unchanged.`;
-    await refreshLibraryList();
-  } catch (error) {
-    scanMessage.value = error.message;
-  } finally {
-    syncing.value = false;
-  }
+function syncMetadataToKindle() {
+  return syncToKindle(preview => window.confirm(
+    `Write ${preview.changedEntries} changed entr${preview.changedEntries === 1 ? 'y' : 'ies'} to metadata.calibre on the connected Kindle?\n\n`
+    + `${preview.skippedEntries || 0} books cannot be matched. A local backup will be created before writing.`,
+  ));
 }
 
-async function enrichMissing() {
-  if (!activeLibraryId.value || enriching.value) return;
-  const response = await fetch(`/api/v1/libraries/${activeLibraryId.value}/enrichment-jobs`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ onlyMissing: true }),
-  });
-  const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error || 'Unable to start enrichment');
-  enrichmentJob.value = payload.job;
-  pollJob(payload.job.id);
+function formatBytes(bytes = 0) {
+  if (!bytes) return '';
+  return bytes < 1048576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
 }
-
-async function pollJob(id) {
-  const response = await fetch(`/api/v1/jobs/${id}`);
-  const payload = await response.json();
-  enrichmentJob.value = payload.job;
-  if (['queued', 'running'].includes(payload.job.status)) return setTimeout(() => pollJob(id), 800);
-  await openLibrary(activeLibraryId.value, false);
-}
-
-function addTag() { const value = tagInput.value.trim(); if (!value) return; selected.value.tags = [...new Set([...(selected.value.tags || []), value])]; tagInput.value = ''; }
-function removeTag(tag) { selected.value.tags = selected.value.tags.filter(value => value !== tag); }
-function formatBytes(bytes = 0) { if (!bytes) return ''; return bytes < 1048576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`; }
-function sourceLabel(field) { return selected.value?.metadataSource?.[field] || 'not available'; }
 
 onMounted(loadLibraries);
 </script>
@@ -318,7 +189,7 @@ onMounted(loadLibraries);
   <div class="shell">
     <aside class="sidebar">
       <div class="brand"><div class="logo"><BookOpen :size="22" /></div><div><strong>Kindred</strong><span>API-first library manager</span></div></div>
-      <div class="library-picker"><label>Library</label><select v-model="activeLibraryId" @change="openLibrary(activeLibraryId)"><option v-for="library in libraries" :key="library.id" :value="library.id">{{ library.name }} · {{ library.itemCount }}</option></select></div>
+      <div class="library-picker"><label>Library</label><select v-model="activeLibraryId" @change="openLibrary(activeLibraryId)"><option v-for="lib in libraries" :key="lib.id" :value="lib.id">{{ lib.name }} · {{ lib.itemCount }}</option></select></div>
       <nav><button v-for="type in types" :key="type.id" :class="{ 'nav-active': activeType === type.id }" @click="activeType = type.id"><component :is="type.icon" :size="18" /> {{ type.label }} <span>{{ counts[type.id] || 0 }}</span></button><button><Tags :size="18" /> Tags <span>{{ tagsCount }}</span></button></nav>
       <div class="device" :class="{ online: device.connected || activeLibrary }"><div class="device-icon"><Cable v-if="device.connected" :size="20"/><HardDrive v-else :size="20"/></div><div><strong>{{ activeLibrary?.name || 'No saved library' }}</strong><span>{{ device.connected ? `Connected · ${device.objectCount || 0} objects` : (activeLibrary ? `Offline · ${activeLibrary.itemCount || items.length} saved items` : 'Scan a Kindle once') }}</span></div></div>
     </aside>
@@ -331,8 +202,28 @@ onMounted(loadLibraries);
       <section v-else class="grid"><button v-for="item in filtered" :key="item.id" class="book-card" @click="choose(item)"><div class="cover" :style="item.coverUrl ? { backgroundImage: `url(${item.coverUrl})` } : {}"><BookOpen v-if="!item.coverUrl" :size="28"/><span>{{ item.format }}</span></div><div class="book-info"><h3>{{ item.title }}</h3><p>{{ item.authors?.join(', ') || (item.asin ? `ASIN ${item.asin}` : 'Metadata not extracted yet') }}</p><div class="chips"><span v-for="tag in (item.tags || []).slice(0, 2)" :key="tag">{{ tag }}</span><small>{{ formatBytes(item.size) }}</small></div></div></button></section>
     </main>
 
-    <div v-if="reviewingImport" class="scrim import-scrim"><section class="import-review"><header class="drawer-header"><div><span>Review before transfer</span><h2>Add books to Kindle</h2><p>Embedded metadata was read first. Free providers only filled missing fields.</p></div><button class="icon" @click="cancelBookImport"><X/></button></header><div class="import-list"><article v-for="draft in importDrafts" :key="draft.clientId" class="import-book"><div class="import-cover" :style="draft.coverUrl ? { backgroundImage: `url(${draft.coverUrl})` } : {}"><BookOpen v-if="!draft.coverUrl" :size="28"/><span>{{ draft.format }}</span></div><div class="import-fields"><small>{{ draft.fileName }} · {{ formatBytes(draft.size) }}</small><label>Title<input v-model="draft.title" /></label><label>Authors<input :value="draft.authors?.join(', ')" @input="draft.authors = $event.target.value.split(',').map(x => x.trim()).filter(Boolean)" /></label><div class="two"><label>Series<input v-model="draft.series" /></label><label>Number<input v-model.number="draft.seriesIndex" type="number" step="0.1" /></label></div><div class="two"><label>ISBN<input v-model="draft.isbn" /></label><label>Language<input v-model="draft.language" /></label></div><label>Publisher<input v-model="draft.publisher" /></label><label>Tags<input :value="draft.tags?.join(', ')" @input="draft.tags = $event.target.value.split(',').map(x => x.trim()).filter(Boolean)" /></label><label>Description<textarea v-model="draft.description" rows="3" /></label><p v-if="draft.inspectionWarning" class="import-warning">{{ draft.inspectionWarning }}</p></div></article></div><footer class="drawer-footer"><button class="secondary" @click="cancelBookImport">Cancel</button><button class="primary" :disabled="addingBooks" @click="sendReviewedBooks"><UploadCloud :size="17"/> {{ addingBooks ? 'Sending…' : `Send ${importDrafts.length} to Kindle` }}</button></footer></section></div>
+    <ImportReviewModal
+      v-if="reviewingImport"
+      :drafts="importDrafts"
+      :busy="addingBooks"
+      :format-bytes="formatBytes"
+      @cancel="cancelBookImport"
+      @send="sendReviewedBooks"
+    />
 
-    <div v-if="selected" class="scrim" @click.self="closeEditor"><section class="drawer"><header class="drawer-header"><div><span>{{ selected.type }} · {{ selected.format }} · {{ selected.fileName }}</span><h2>Edit metadata</h2></div><button class="icon" @click="closeEditor"><X/></button></header><div class="drawer-body"><div class="editor"><div class="cover-column"><div class="cover-large" :style="selected.coverUrl ? { backgroundImage: `url(${selected.coverUrl})` } : {}"><BookOpen v-if="!selected.coverUrl" :size="42"/></div><button class="secondary" :disabled="metadataLoading" @click="refreshSelectedMetadata"><RefreshCw :size="15" :class="{ spin: metadataLoading }"/> {{ metadataLoading ? 'Matching…' : 'Auto-match metadata' }}</button><button class="secondary" @click="openInspector"><Sparkles :size="15"/> Inspect provider decisions</button><small>Inspect before accepting. Saving remains a separate explicit action.</small></div><div class="fields"><label>Type<select v-model="selected.type"><option v-for="type in types" :key="type.id" :value="type.id">{{ type.label }}</option></select></label><label>Title <small>{{ sourceLabel('title') }}</small><input v-model="selected.title" /></label><label>Authors <small>{{ sourceLabel('authors') }}</small><input :value="selected.authors?.join(', ')" @input="selected.authors = $event.target.value.split(',').map(x => x.trim()).filter(Boolean)" /></label><div class="two"><label>Series<input v-model="selected.series" /></label><label>Number<input v-model.number="selected.seriesIndex" type="number" step="0.1" /></label></div><div class="two"><label>ISBN<input v-model="selected.isbn" /></label><label>ASIN <small>{{ sourceLabel('asin') }}</small><input v-model="selected.asin" /></label></div><div class="two"><label>Language<input v-model="selected.language" /></label><label>Publisher<input v-model="selected.publisher" /></label></div><label>Description<textarea v-model="selected.description" rows="5" /></label><label>Tags<div class="tag-editor"><span v-for="tag in selected.tags" :key="tag">{{ tag }} <button @click="removeTag(tag)">×</button></span><input v-model="tagInput" @keydown.enter.prevent="addTag" placeholder="Add tag…" /></div></label></div></div><MetadataInspector v-if="inspectorOpen" :book="selected" @apply="applyInspector" @close="closeInspector" /></div><footer class="drawer-footer"><button class="secondary" @click="closeEditor">Cancel</button><button class="primary" @click="save"><Check :size="17"/> {{ saving ? 'Saving…' : 'Save changes' }}</button></footer></section></div>
+    <ItemEditDrawer
+      v-if="selected"
+      :item="selected"
+      :types="types"
+      :saving="saving"
+      :metadata-loading="metadataLoading"
+      :inspector-open="inspectorOpen"
+      @close="closeEditor"
+      @save="save"
+      @refresh-metadata="refreshSelectedMetadata"
+      @open-inspector="openInspector"
+      @close-inspector="closeInspector"
+      @apply-inspector="applyInspector"
+    />
   </div>
 </template>

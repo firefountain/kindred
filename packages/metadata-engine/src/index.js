@@ -25,6 +25,72 @@ function clean(value) {
   return typeof value === 'string' ? value.trim() : value;
 }
 
+function tokenSet(value) {
+  return new Set(
+    String(value ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean),
+  );
+}
+
+function jaccard(left, right) {
+  if (!left.size || !right.size) return 0;
+  let intersection = 0;
+  for (const token of left) if (right.has(token)) intersection += 1;
+  return intersection / (left.size + right.size - intersection);
+}
+
+/**
+ * Score how well a provider record matches a known anchor (the book being
+ * searched for / enriched). A shared ISBN is definitive; otherwise we blend
+ * normalized title and author token overlap. Returns 0..1.
+ */
+export function matchScore(anchor = {}, candidate = {}) {
+  const a = normalizeMetadata(anchor);
+  const c = normalizeMetadata(candidate.metadata ?? candidate);
+
+  if (a.isbn && c.isbn) return a.isbn === c.isbn ? 1 : 0;
+  if (a.asin && c.asin && a.asin === c.asin) return 1;
+
+  let total = 0;
+  let signals = 0;
+  if (a.title || c.title) { total += jaccard(tokenSet(a.title), tokenSet(c.title)); signals += 1; }
+  const aAuthors = tokenSet((a.authors || []).join(' '));
+  const cAuthors = tokenSet((c.authors || []).join(' '));
+  if (aAuthors.size || cAuthors.size) { total += jaccard(aAuthors, cAuthors); signals += 1; }
+
+  return signals ? total / signals : 0;
+}
+
+/**
+ * Collapse a flat list of provider records to a single best-matching record
+ * per provider, measured against the anchor. This prevents a provider that
+ * returns many unrelated search hits from contributing fields drawn from
+ * different books ("Frankenstein" resolution). When the anchor carries no
+ * identity (empty query), falls back to the highest-confidence record per
+ * provider so nothing is silently dropped.
+ */
+export function selectBestPerProvider(records = [], anchor = {}) {
+  const byProvider = new Map();
+  for (const record of records) {
+    const providerId = record.providerId || record.source || 'unknown';
+    const score = matchScore(anchor, record);
+    const confidence = Number(record.confidence ?? 0.5);
+    const previous = byProvider.get(providerId);
+    if (
+      !previous ||
+      score > previous.score ||
+      (score === previous.score && confidence > previous.confidence)
+    ) {
+      byProvider.set(providerId, { record, score, confidence });
+    }
+  }
+  return [...byProvider.values()].map(entry => entry.record);
+}
+
 function present(value) {
   if (value == null || value === '') return false;
   if (Array.isArray(value)) return value.length > 0;

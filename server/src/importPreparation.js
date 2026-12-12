@@ -8,26 +8,30 @@ function safeName(value = 'book.epub') {
   return path.basename(String(value)).replace(/[^a-zA-Z0-9._ -]+/g, '_');
 }
 
+const PATCHABLE_FIELDS = [
+  'title', 'authors', 'language', 'publisher', 'description', 'isbn', 'series', 'seriesIndex', 'tags',
+];
+
 function metadataPatch(review = {}) {
-  return {
-    title: review.title,
-    authors: review.authors,
-    language: review.language,
-    publisher: review.publisher,
-    description: review.description,
-    isbn: review.isbn,
-    series: review.series,
-    seriesIndex: review.seriesIndex,
-    tags: review.tags,
-  };
+  // Only write back fields the reviewer actually provided. Emitting `undefined`
+  // for untouched fields makes verification demand they be cleared, which fails
+  // against values the EPUB legitimately keeps (e.g. its original identifier).
+  const patch = {};
+  for (const key of PATCHABLE_FIELDS) {
+    if (review[key] !== undefined) patch[key] = review[key];
+  }
+  return patch;
 }
 
 export function prepareReviewedBook(book, review = {}, options = {}) {
   const extension = String(book.extension || path.extname(book.fileName)).toLowerCase();
+  // The book may carry its bytes eagerly (book.buffer) or lazily (book.load()).
+  const sourceBytes = book.buffer ?? book.load?.();
+  if (!sourceBytes) throw new Error(`No bytes available for ${book.fileName}.`);
   if (extension !== '.epub') {
     return {
       ...book,
-      uploadBuffer: Buffer.from(book.buffer),
+      uploadBuffer: Buffer.from(sourceBytes),
       writeback: { attempted: false, verified: false, reason: 'format-not-epub' },
     };
   }
@@ -37,7 +41,7 @@ export function prepareReviewedBook(book, review = {}, options = {}) {
   const backupDir = path.join(workspace, 'backups');
 
   try {
-    fs.writeFileSync(filePath, book.buffer, { flag: 'wx' });
+    fs.writeFileSync(filePath, sourceBytes, { flag: 'wx' });
     const result = writeEpubFileSafely(filePath, metadataPatch(review), {
       backupDir,
       cover: options.cover,

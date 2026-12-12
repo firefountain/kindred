@@ -1,7 +1,10 @@
-import { resolveMetadata } from '@kindred/metadata-engine';
+import { resolveMetadata, selectBestPerProvider } from '@kindred/metadata-engine';
 import { createPluginRegistry } from '@kindred/plugin-core';
 import { createGoogleBooksPlugin } from '@kindred/provider-google-books';
 import { createOpenLibraryPlugin } from '@kindred/provider-open-library';
+import { createCrossrefPlugin } from '@kindred/provider-crossref';
+import { createLibraryOfCongressPlugin } from '@kindred/provider-library-of-congress';
+import { createIsbndbPlugin } from '@kindred/provider-isbndb';
 
 function now() {
   return globalThis.performance?.now?.() ?? Date.now();
@@ -37,6 +40,23 @@ export function createMetadataService(options = {}) {
       ...(options.googleBooks || {}),
       fetch: options.googleBooks?.fetch || options.fetch,
     }));
+
+    registry.register(createCrossrefPlugin({
+      ...(options.crossref || {}),
+      fetch: options.crossref?.fetch || options.fetch,
+    }));
+
+    registry.register(createLibraryOfCongressPlugin({
+      ...(options.libraryOfCongress || {}),
+      fetch: options.libraryOfCongress?.fetch || options.fetch,
+    }));
+
+    // ISBNdb is paid; only register it when an API key is configured so an
+    // unkeyed deployment doesn't advertise a provider that returns nothing.
+    const isbndbOptions = { ...(options.isbnDb || {}), fetch: options.isbnDb?.fetch || options.fetch };
+    if (isbndbOptions.apiKey || process.env.ISBNDB_API_KEY) {
+      registry.register(createIsbndbPlugin(isbndbOptions));
+    }
   }
 
   async function search(query, context = {}) {
@@ -79,7 +99,11 @@ export function createMetadataService(options = {}) {
         ...entry.error,
       }));
 
-    const resolution = resolveMetadata(candidates, {
+    // Resolve from each provider's single best match against the query so a
+    // provider returning many unrelated hits cannot contribute fields from
+    // different books. The full candidate list is still returned for display.
+    const anchor = query && typeof query === 'object' ? query : {};
+    const resolution = resolveMetadata(selectBestPerProvider(candidates, anchor), {
       priorities: options.priorities,
     });
 
@@ -107,6 +131,8 @@ export function createMetadataService(options = {}) {
       language: metadata.language,
     }, context);
 
+    // Anchor provider matches to the embedded book, then keep each provider's
+    // single best match so holes are filled from the right book, not a blend.
     const records = [
       {
         id: book?.id || 'embedded',
@@ -114,7 +140,7 @@ export function createMetadataService(options = {}) {
         confidence: context.baseConfidence ?? 0.9,
         metadata,
       },
-      ...searchResult.candidates,
+      ...selectBestPerProvider(searchResult.candidates, metadata),
     ];
 
     return {

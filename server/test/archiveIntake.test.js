@@ -66,7 +66,10 @@ test('deduplicates books by content hash across direct files and ZIPs', () => {
 
 test('rejects ZIP path traversal entries', () => {
   const zip = new AdmZip();
-  zip.addFile('../escape.epub', Buffer.from('bad'));
+  // addFile sanitizes leading `../`, so force the unsafe name onto the entry
+  // to simulate a maliciously crafted archive reaching the intake guard.
+  zip.addFile('escape.epub', Buffer.from('bad'));
+  zip.getEntries()[0].entryName = '../escape.epub';
 
   assert.throws(
     () => expandBookUploads([upload('unsafe.zip', zip.toBuffer())]),

@@ -10,6 +10,8 @@ import { XMLParser } from 'fast-xml-parser';
 import { scanKindleMtp, syncCalibreMetadataToKindle, uploadBookToKindle } from './kindleMtp.js';
 import { createLibraryStore } from './libraryStore.js';
 import { createMetadataRouter } from './metadataApi.js';
+import { expandBookUploads, ARCHIVE_EXTENSIONS } from './archiveIntake.js';
+import { prepareReviewedBook, matchReviewedMetadata } from './importPreparation.js';
 
 const app = express();
 const PORT = Number(process.env.PORT || 4311);
@@ -24,9 +26,22 @@ function defaultDataDir() {
 
 const DATA_DIR = defaultDataDir();
 const LEGACY_DATA_DIR = path.join(ROOT, 'data');
-const DB_FILE = path.join(DATA_DIR, 'library.json');
 const SUPPORTED = new Set(['.epub', '.mobi', '.azw', '.azw3', '.pdf', '.kfx']);
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 250 * 1024 * 1024, files: 20 } });
+// Stream uploads to disk rather than buffering up to 20 x 250MB in memory.
+// Books are read back from these temp files one at a time at processing time.
+const UPLOAD_TMP_DIR = path.join(os.tmpdir(), 'kindred-uploads');
+fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+const upload = multer({ dest: UPLOAD_TMP_DIR, limits: { fileSize: 250 * 1024 * 1024, files: 20 } });
+
+function uploadBytesOf(file) {
+  return file.buffer ?? fs.readFileSync(file.path);
+}
+
+function cleanupUploads(files = []) {
+  for (const file of files) {
+    if (file?.path) fs.rm(file.path, { force: true }, () => {});
+  }
+}
 
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
@@ -54,55 +69,18 @@ migrateLegacyState();
 const store = createLibraryStore(DATA_DIR);
 const jobs = new Map();
 
-let mtpCache = { device: { connected: false, transport: 'mtp' }, items: [], books: [], scannedAt: null };
 let mtpScanPromise = null;
 let mtpProgress = { phase: 'idle', current: 0, total: 0 };
 
-function readDb() {
-  if (!fs.existsSync(DB_FILE)) return { books: {}, settings: {}, libraries: {} };
-  try { return JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
-  catch { return { books: {}, settings: {}, libraries: {} }; }
-}
-
-function writeDb(db) {
-  const tmp = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
-  fs.renameSync(tmp, DB_FILE);
-}
-
-function candidateKindleRoots() {
-  const roots = [];
-  if (process.platform === 'darwin') roots.push('/Volumes/Kindle');
-  if (process.platform === 'linux') {
-    roots.push(`/media/${os.userInfo().username}/Kindle`, `/run/media/${os.userInfo().username}/Kindle`);
-  }
-  if (process.platform === 'win32') {
-    for (let code = 68; code <= 90; code++) roots.push(`${String.fromCharCode(code)}:\\`);
-  }
-  if (process.env.KINDLE_PATH) roots.unshift(process.env.KINDLE_PATH);
-  return [...new Set(roots)];
-}
-
-function detectKindle() {
-  for (const root of candidateKindleRoots()) {
-    try {
-      const documents = path.join(root, 'documents');
-      if (fs.statSync(root).isDirectory() && fs.statSync(documents).isDirectory()) {
-        return { connected: true, root, documents };
-      }
-    } catch { /* not mounted here */ }
-  }
-  return { connected: false, candidates: candidateKindleRoots() };
-}
-
-function walk(dir, output = []) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.')) continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walk(full, output);
-    else if (SUPPORTED.has(path.extname(entry.name).toLowerCase())) output.push(full);
-  }
-  return output;
+// The Kindle's MTP stack only tolerates one USB session at a time; two
+// concurrent operations collide on the interface ("Unable to claim the Kindle
+// USB interface"). Serialize every device operation through one chain so a
+// scan, an upload and a metadata sync can never overlap.
+let mtpChain = Promise.resolve();
+function withMtpLock(task) {
+  const result = mtpChain.then(() => task());
+  mtpChain = result.then(() => {}, () => {});
+  return result;
 }
 
 function text(value) {
@@ -134,10 +112,6 @@ function epubMetadataFromZip(zip) {
   } catch { return {}; }
 }
 
-function epubMetadata(filePath) {
-  try { return epubMetadataFromZip(new AdmZip(filePath)); } catch { return {}; }
-}
-
 function epubMetadataBuffer(buffer) {
   try { return epubMetadataFromZip(new AdmZip(buffer)); } catch { return {}; }
 }
@@ -147,104 +121,6 @@ function inferFromFilename(filePath) {
   const parts = base.split(/\s+-\s+/);
   return parts.length > 1 ? { authors: [parts[0]], title: parts.slice(1).join(' - ') } : { title: base, authors: [] };
 }
-
-function makeBook(filePath, documentsRoot, saved) {
-  const stat = fs.statSync(filePath);
-  const relativePath = path.relative(documentsRoot, filePath);
-  const id = crypto.createHash('sha1').update(relativePath).digest('hex').slice(0, 16);
-  const embedded = path.extname(filePath).toLowerCase() === '.epub' ? epubMetadata(filePath) : {};
-  const inferred = inferFromFilename(filePath);
-  return {
-    id,
-    fileName: path.basename(filePath),
-    relativePath,
-    format: path.extname(filePath).slice(1).toUpperCase(),
-    size: stat.size,
-    modifiedAt: stat.mtime.toISOString(),
-    title: embedded.title || inferred.title,
-    authors: embedded.authors?.length ? embedded.authors : inferred.authors,
-    isbn: embedded.isbn || '',
-    publisher: embedded.publisher || '',
-    language: embedded.language || '',
-    description: embedded.description || '',
-    coverUrl: '',
-    series: '',
-    seriesIndex: null,
-    tags: [],
-    ...saved,
-    id,
-    relativePath,
-    fileName: path.basename(filePath),
-    format: path.extname(filePath).slice(1).toUpperCase(),
-    size: stat.size,
-    modifiedAt: stat.mtime.toISOString()
-  };
-}
-
-
-function ensureDbShape(db) {
-  db.books ||= {};
-  db.settings ||= {};
-  db.libraries ||= {};
-  return db;
-}
-
-function activeSnapshot(db = readDb()) {
-  ensureDbShape(db);
-  const id = db.settings.activeLibraryId;
-  return id ? db.libraries[id] || null : null;
-}
-
-function loadSnapshotIntoCache(snapshot) {
-  if (!snapshot) return false;
-  mtpCache = {
-    device: { ...(snapshot.device || {}), connected: false, remembered: true },
-    items: snapshot.items || [],
-    books: (snapshot.items || []).filter(item => item.type === 'book'),
-    scannedAt: snapshot.scannedAt || null,
-  };
-  return true;
-}
-
-function persistCurrentLibrary(result = mtpCache) {
-  const deviceId = result?.device?.id;
-  if (!deviceId) return;
-  const db = ensureDbShape(readDb());
-  const previous = db.libraries[deviceId] || {};
-  db.libraries[deviceId] = {
-    ...previous,
-    id: deviceId,
-    name: result.device.name || previous.name || 'Kindle',
-    serialNumber: result.device.serialNumber || previous.serialNumber || '',
-    device: { ...result.device, connected: false, remembered: true },
-    items: result.items || [],
-    scannedAt: result.scannedAt || new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    lastOpenedAt: new Date().toISOString(),
-  };
-  db.settings.activeLibraryId = deviceId;
-  writeDb(db);
-}
-
-function librarySummaries() {
-  const db = ensureDbShape(readDb());
-  return {
-    activeLibraryId: db.settings.activeLibraryId || '',
-    libraries: Object.values(db.libraries).map(library => ({
-      id: library.id,
-      name: library.name || library.device?.name || 'Kindle',
-      serialNumber: library.serialNumber || library.device?.serialNumber || '',
-      scannedAt: library.scannedAt || null,
-      updatedAt: library.updatedAt || null,
-      itemCount: library.items?.length || 0,
-      bookCount: library.items?.filter(item => item.type === 'book').length || 0,
-    })).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
-  };
-}
-
-// Restore the last opened library at startup. USB is optional after the first scan,
-// which is rather the point of having a local catalogue.
-loadSnapshotIntoCache(activeSnapshot());
 
 const metadataCache = new Map();
 let googleNextRequestAt = 0;
@@ -511,46 +387,6 @@ async function enrichLibraryItem(item) {
   return next;
 }
 
-function mergeSavedEdits(items, db) {
-  return items.map(item => ({
-    ...item,
-    ...(db.books[item.id] || {}),
-    id: item.id,
-    fileName: item.fileName,
-    relativePath: item.relativePath,
-    format: item.format,
-    size: item.size,
-    modifiedAt: item.modifiedAt,
-    mtpHandle: item.mtpHandle,
-    storageId: item.storageId,
-    sourceKind: item.sourceKind,
-  }));
-}
-
-
-app.get('/api/libraries', (_req, res) => res.json(librarySummaries()));
-
-app.post('/api/libraries/:id/open', (req, res) => {
-  const db = ensureDbShape(readDb());
-  const snapshot = db.libraries[req.params.id];
-  if (!snapshot) return res.status(404).json({ error: 'Remembered library not found' });
-  db.settings.activeLibraryId = req.params.id;
-  snapshot.lastOpenedAt = new Date().toISOString();
-  writeDb(db);
-  loadSnapshotIntoCache(snapshot);
-  return res.json({ ok: true, device: mtpCache.device, itemCount: mtpCache.items.length });
-});
-
-app.delete('/api/libraries/:id', (req, res) => {
-  const db = ensureDbShape(readDb());
-  if (!db.libraries[req.params.id]) return res.status(404).json({ error: 'Remembered library not found' });
-  delete db.libraries[req.params.id];
-  if (db.settings.activeLibraryId === req.params.id) db.settings.activeLibraryId = '';
-  writeDb(db);
-  if (mtpCache.device?.id === req.params.id) mtpCache = { device: { connected: false, transport: 'mtp' }, items: [], books: [], scannedAt: null };
-  return res.json({ ok: true });
-});
-
 function libraryPayload(library, connected = false) {
   if (!library) return { library: null, device: { connected: false }, items: [], books: [] };
   const items = library.items || [];
@@ -758,7 +594,7 @@ app.put('/api/v1/libraries/:libraryId/items/:itemId', async (req, res) => {
 
   const library = store.get(req.params.libraryId);
   try {
-    const preview = await syncCalibreMetadataToKindle({ library, dryRun: true });
+    const preview = await withMtpLock(() => syncCalibreMetadataToKindle({ library, dryRun: true }));
     if (!preview.changedEntries) {
       return res.status(409).json({
         error: preview.skippedEntries
@@ -767,11 +603,11 @@ app.put('/api/v1/libraries/:libraryId/items/:itemId', async (req, res) => {
         preview,
       });
     }
-    const result = await syncCalibreMetadataToKindle({
+    const result = await withMtpLock(() => syncCalibreMetadataToKindle({
       library,
       dryRun: false,
       backupDir: path.join(DATA_DIR, 'backups', req.params.libraryId),
-    });
+    }));
     store.updateLibrary(req.params.libraryId, {
       sync: {
         lastSyncedAt: new Date().toISOString(),
@@ -848,7 +684,7 @@ app.post('/api/v1/libraries/:libraryId/sync-preview', async (req, res) => {
   const library = store.get(req.params.libraryId);
   if (!library) return res.status(404).json({ error: 'Library not found' });
   try {
-    const preview = await syncCalibreMetadataToKindle({ library, dryRun: true });
+    const preview = await withMtpLock(() => syncCalibreMetadataToKindle({ library, dryRun: true }));
     return res.json({ preview });
   } catch (error) {
     return res.status(500).json({ error: error.message });
@@ -859,7 +695,7 @@ app.post('/api/v1/libraries/:libraryId/sync', async (req, res) => {
   const library = store.get(req.params.libraryId);
   if (!library) return res.status(404).json({ error: 'Library not found' });
   try {
-    const preview = await syncCalibreMetadataToKindle({ library, dryRun: true });
+    const preview = await withMtpLock(() => syncCalibreMetadataToKindle({ library, dryRun: true }));
     if (!preview.changedEntries) {
       return res.status(409).json({
         error: preview.skippedEntries
@@ -868,11 +704,11 @@ app.post('/api/v1/libraries/:libraryId/sync', async (req, res) => {
         preview,
       });
     }
-    const result = await syncCalibreMetadataToKindle({
+    const result = await withMtpLock(() => syncCalibreMetadataToKindle({
       library,
       dryRun: false,
       backupDir: path.join(DATA_DIR, 'backups', req.params.libraryId),
-    });
+    }));
     const updated = store.updateLibrary(req.params.libraryId, {
       sync: {
         lastSyncedAt: new Date().toISOString(),
@@ -892,6 +728,7 @@ app.post('/api/v1/libraries/:libraryId/sync', async (req, res) => {
 
 
 app.post('/api/v1/libraries/:libraryId/books/inspect', upload.array('books', 20), async (req, res) => {
+  res.on('finish', () => cleanupUploads(req.files));
   const library = store.get(req.params.libraryId);
   if (!library) return res.status(404).json({ error: 'Library not found' });
   const files = req.files || [];
@@ -902,7 +739,7 @@ app.post('/api/v1/libraries/:libraryId/books/inspect', upload.array('books', 20)
   const drafts = [];
   for (const file of files) {
     const extension = path.extname(file.originalname).toLowerCase();
-    const embedded = extension === '.epub' ? epubMetadataBuffer(file.buffer) : {};
+    const embedded = extension === '.epub' ? epubMetadataBuffer(uploadBytesOf(file)) : {};
     const inferred = inferFromFilename(file.originalname);
     const base = {
       clientId: crypto.randomUUID(),
@@ -931,12 +768,14 @@ app.post('/api/v1/libraries/:libraryId/books/inspect', upload.array('books', 20)
 });
 
 app.post('/api/v1/libraries/:libraryId/books', upload.array('books', 20), async (req, res) => {
+  res.on('finish', () => cleanupUploads(req.files));
   const library = store.get(req.params.libraryId);
   if (!library) return res.status(404).json({ error: 'Library not found' });
   const files = req.files || [];
   if (!files.length) return res.status(400).json({ error: 'Select at least one book file' });
 
-  const invalid = files.filter(file => !SUPPORTED.has(path.extname(file.originalname).toLowerCase()));
+  const uploadable = new Set([...SUPPORTED, ...ARCHIVE_EXTENSIONS]);
+  const invalid = files.filter(file => !uploadable.has(path.extname(file.originalname).toLowerCase()));
   if (invalid.length) return res.status(400).json({ error: `Unsupported format: ${invalid.map(file => file.originalname).join(', ')}` });
 
   let reviewedMetadata = [];
@@ -944,42 +783,65 @@ app.post('/api/v1/libraries/:libraryId/books', upload.array('books', 20), async 
   catch { return res.status(400).json({ error: 'Invalid reviewed metadata payload' }); }
   const reviewedByName = new Map(reviewedMetadata.map(item => [String(item.fileName || '').toLowerCase(), item]));
 
+  // Expand any archives into individual books and drop duplicates before upload.
+  let discovered;
+  try { discovered = expandBookUploads(files); }
+  catch (error) { return res.status(400).json({ error: error.message }); }
+  if (!discovered.books.length) return res.status(400).json({ error: 'No supported books were found in the upload.' });
+
+  // Pair each discovered book with its reviewed metadata (by content hash or origin).
+  const paired = matchReviewedMetadata(discovered.books, reviewedMetadata);
+
   const added = [];
   const errors = [];
-  for (const file of files) {
+  for (const { book, review } of paired) {
+    let prepared;
     try {
-      added.push(await uploadBookToKindle({ filename: file.originalname, bytes: new Uint8Array(file.buffer) }));
+      // Write the reviewed metadata back into the EPUB and verify before upload.
+      prepared = prepareReviewedBook(book, review || {});
     } catch (error) {
-      errors.push({ filename: file.originalname, error: error.message });
+      // Writeback failed: fall back to the original bytes so the upload still succeeds, marked unverified.
+      prepared = { ...book, uploadBuffer: book.load(), writeback: { attempted: true, verified: false, reason: error.message } };
+    }
+    try {
+      const result = await withMtpLock(() => uploadBookToKindle({ filename: prepared.fileName, bytes: new Uint8Array(prepared.uploadBuffer) }));
+      added.push({ ...result, fileName: prepared.fileName, archiveName: book.archiveName, writeback: prepared.writeback });
+    } catch (error) {
+      errors.push({ filename: book.fileName, archiveName: book.archiveName, error: error.message });
     }
   }
 
   let refreshed = null;
   if (added.length) {
-    const result = await scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } });
-    refreshed = store.saveScan(result);
-    for (const item of refreshed.items || []) {
-      const reviewed = reviewedByName.get(String(item.fileName || '').toLowerCase());
-      if (reviewed) store.updateItem(refreshed.id, item.id, allowedPatch(reviewed));
+    // Reconcile the catalogue with a post-upload scan. A scan failure (the
+    // normal MTP flakiness) must not drop the response: report partial success.
+    try {
+      const result = await withMtpLock(() => scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } }));
+      refreshed = store.saveScan(result);
+      for (const item of refreshed.items || []) {
+        const reviewed = reviewedByName.get(String(item.fileName || '').toLowerCase());
+        if (reviewed) store.updateItem(refreshed.id, item.id, allowedPatch(reviewed));
+      }
+      refreshed = store.get(refreshed.id);
+    } catch (error) {
+      errors.push({ filename: '(post-upload scan)', error: error.message });
     }
-    refreshed = store.get(refreshed.id);
-    mtpCache = { ...result, items: refreshed.items || result.items, scannedAt: refreshed.lastScannedAt };
   }
 
   return res.status(errors.length && !added.length ? 500 : 201).json({
     added,
     errors,
+    summary: discovered.summary,
     library: refreshed ? libraryPayload(refreshed, true) : libraryPayload(library, true),
   });
 });
 
 app.post('/api/v1/devices/kindle/scan', async (_req, res) => {
   if (mtpScanPromise) return res.status(409).json({ error: 'A Kindle scan is already running', progress: mtpProgress });
-  mtpScanPromise = scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } });
+  mtpScanPromise = withMtpLock(() => scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } }));
   try {
     const result = await mtpScanPromise;
     const library = store.saveScan(result);
-    mtpCache = { ...result, scannedAt: library.lastScannedAt };
     mtpProgress = { phase: 'done', current: result.items.length, total: result.items.length };
     return res.json(libraryPayload(library, true));
   } catch (error) {
@@ -998,37 +860,10 @@ app.post('/api/v1/metadata/search', async (req, res) => {
   catch (error) { return res.status(500).json({ error: error.message, items: [] }); }
 });
 
-app.use('/api/v2/metadata', createMetadataRouter());
+// Share the single library store with the v2 router so v1 and v2 writes don't
+// race on two separate in-memory instances over the same JSON file.
+app.use('/api/v2/metadata', createMetadataRouter({ store }));
 
-// Compatibility endpoints for the early POC clients.
-app.get('/api/device', (_req, res) => {
-  const library = store.active();
-  return res.json(library ? { ...(library.device || {}), connected: false, scannedAt: library.lastScannedAt } : { connected: false });
-});
-app.get('/api/books', (_req, res) => res.json(libraryPayload(store.active(), false)));
-app.post('/api/device/scan', async (req, res, next) => {
-  req.url = '/api/v1/devices/kindle/scan'; next();
-});
-app.get('/api/device/scan/status', (_req, res) => res.json({ scanning: Boolean(mtpScanPromise), progress: mtpProgress }));
-app.put('/api/books/:id', (req, res) => {
-  const id = activeLibraryId();
-  const item = id ? store.updateItem(id, req.params.id, allowedPatch(req.body)) : null;
-  if (!item) return res.status(404).json({ error: 'Library item not found' });
-  return res.json({ item });
-});
-app.post('/api/books/:id/enrich', async (req, res) => {
-  const id = activeLibraryId();
-  const item = id ? findItem(id, req.params.id) : null;
-  if (!item) return res.status(404).json({ error: 'Library item not found' });
-  const enriched = await enrichLibraryItem(item);
-  store.replaceItem(id, enriched);
-  return res.json({ item: enriched });
-});
-app.post('/api/metadata/search', async (req, res) => {
-  try { return res.json(await searchMetadataForItem(req.body || {})); }
-  catch (error) { return res.status(500).json({ error: error.message, items: [] }); }
-});
-app.get('/api/health', (_req, res) => res.json({ ok: true, apiVersion: 1 }));
 app.listen(PORT, () => {
   const state = store.read();
   console.log(`Kindred API listening at http://localhost:${PORT}`);

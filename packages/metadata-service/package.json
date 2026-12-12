@@ -11,6 +11,9 @@
     "@kindred/metadata-engine": "workspace:*",
     "@kindred/plugin-core": "workspace:*",
     "@kindred/provider-google-books": "workspace:*",
-    "@kindred/provider-open-library": "workspace:*"
+    "@kindred/provider-open-library": "workspace:*",
+    "@kindred/provider-crossref": "workspace:*",
+    "@kindred/provider-library-of-congress": "workspace:*",
+    "@kindred/provider-isbndb": "workspace:*"
   }
 }

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  matchScore,
   metadataCandidates,
   rankCoverCandidates,
   resolveMetadata,
+  selectBestPerProvider,
 } from '../src/index.js';
 
 test('turns provider records into field candidates', () => {
@@ -148,6 +150,37 @@ test('ranks higher-resolution covers while respecting source quality', () => {
 
   assert.equal(ranked[0].url, 'large.jpg');
   assert.ok(ranked[0].score > ranked[1].score);
+});
+
+test('matchScore treats a shared ISBN as definitive and a mismatch as zero', () => {
+  const anchor = { title: 'World War Z', isbn: '9780307351937' };
+  assert.equal(matchScore(anchor, { metadata: { title: 'Totally Different', isbn: '9780307351937' } }), 1);
+  assert.equal(matchScore(anchor, { metadata: { title: 'World War Z', isbn: '9781401323400' } }), 0);
+});
+
+test('selectBestPerProvider keeps only each provider\'s best match to the anchor', () => {
+  const anchor = { title: 'World War Z', authors: ['Max Brooks'] };
+  const records = [
+    { providerId: 'googleBooks', confidence: 0.9, metadata: { title: 'The Zombie Survival Guide', authors: ['Max Brooks'] } },
+    { providerId: 'googleBooks', confidence: 0.6, metadata: { title: 'World War Z', authors: ['Max Brooks'] } },
+    { providerId: 'openLibrary', confidence: 0.8, metadata: { title: 'World War Z', authors: ['Max Brooks'] } },
+  ];
+  const best = selectBestPerProvider(records, anchor);
+  assert.equal(best.length, 2);
+  assert.equal(best.find(r => r.providerId === 'googleBooks').metadata.title, 'World War Z');
+});
+
+test('resolution does not blend fields from unrelated search hits', () => {
+  // A provider returns the wrong book first; resolving its full result set
+  // must NOT pull the wrong book's publisher into the resolved record.
+  const anchor = { title: 'World War Z', authors: ['Max Brooks'] };
+  const raw = [
+    { providerId: 'googleBooks', confidence: 0.95, metadata: { title: 'The Zombie Survival Guide', authors: ['Max Brooks'], publisher: 'Three Rivers Press' } },
+    { providerId: 'googleBooks', confidence: 0.7, metadata: { title: 'World War Z', authors: ['Max Brooks'], publisher: 'Crown' } },
+  ];
+  const result = resolveMetadata(selectBestPerProvider(raw, anchor), {});
+  assert.equal(result.metadata.title, 'World War Z');
+  assert.equal(result.metadata.publisher, 'Crown');
 });
 
 test('returns a complete decision trace', () => {
