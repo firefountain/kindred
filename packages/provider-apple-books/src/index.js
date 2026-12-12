@@ -1,5 +1,5 @@
 import { normalizeMetadata, plainText } from '@kindred/metadata-core';
-import { defineMetadataPlugin } from '@kindred/plugin-core';
+import { defineMetadataPlugin, politeFetch } from '@kindred/plugin-core';
 
 const SEARCH_URL = 'https://itunes.apple.com/search';
 // Shop shelves, not genres.
@@ -30,26 +30,20 @@ export function mapAppleBook(book) {
 
 /** Apple Books: descriptions, genres and covers. It gives no ISBN or publisher. */
 export function createAppleBooksPlugin(options = {}) {
-  const transport = options.fetch || globalThis.fetch;
-  // Apple allows about 20 searches a minute, so requests start at least this far apart.
-  const spacing = options.spacingMs ?? 3000;
-  let nextStart = 0;
+  // Apple allows about 20 searches a minute.
+  const transport = politeFetch(options.fetch || globalThis.fetch, options.spacingMs ?? 3000);
 
   async function search(query = {}, context = {}) {
     const author = [query.authors || query.author || []].flat()[0] || '';
     const term = [query.title, author].filter(Boolean).join(' ') || query.q;
     if (!term) return [];
 
-    const wait = Math.max(0, nextStart - Date.now());
-    nextStart = Date.now() + wait + spacing;
-    if (wait) await new Promise(resolve => setTimeout(resolve, wait));
-
     const url = new URL(SEARCH_URL);
     // ponytail: US store only; add a country setting if Portuguese books come up empty.
     url.search = new URLSearchParams({ media: 'ebook', entity: 'ebook', country: 'us', limit: '8', term });
     const response = await transport(url, {
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(Number(context.timeoutMs || options.timeoutMs) || 8000),
+      timeoutMs: Number(context.timeoutMs || options.timeoutMs) || undefined,
     });
     if (!response.ok) throw new Error(`Apple Books request failed with status ${response.status}.`);
     return ((await response.json()).results || []).filter(book => book.kind === 'ebook').map(mapAppleBook);

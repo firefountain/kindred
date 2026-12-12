@@ -1,0 +1,150 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import { createMetadataService } from '@kindred/metadata-service';
+
+// Where book details may come from. `key` names the environment variable that
+// can supply a key in place of one saved here.
+const SOURCES = [
+  { id: 'openLibrary', name: 'Open Library', about: 'Titles, authors, publishers and ISBNs.', on: true },
+  { id: 'appleBooks', name: 'Apple Books', about: 'Descriptions, genres and covers.', on: true },
+  { id: 'wikidata', name: 'Wikidata', about: 'Series names and numbers.', on: true },
+  { id: 'googleBooks', name: 'Google Books', about: 'A second opinion on most details. Needs a free key.', on: true, key: 'GOOGLE_BOOKS_API_KEY', keyUrl: 'https://developers.google.com/books/docs/v1/using#APIKey' },
+  { id: 'isbnDb', name: 'ISBNdb', about: 'Publishers and ISBNs. Needs a paid key.', on: true, key: 'ISBNDB_API_KEY', keyUrl: 'https://isbndb.com' },
+  { id: 'libraryOfCongress', name: 'Library of Congress', about: 'American library records. Often refuses requests.', on: false },
+  { id: 'crossref', name: 'Crossref', about: 'Academic books and papers.', on: false },
+];
+const byId = new Map(SOURCES.map(source => [source.id, source]));
+const CHECK_BOOK = { title: 'Frankenstein', authors: ['Mary Shelley'] };
+
+export function createSettings(dataDir, { env = process.env, createService = createMetadataService } = {}) {
+  const file = path.join(dataDir, 'settings.json');
+  const listeners = [];
+  let service = null;
+
+  function read() {
+    try {
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return { sources: saved.sources || {}, keys: saved.keys || {}, booksDir: saved.booksDir || '' };
+    } catch (error) {
+      // A damaged file must not be mistaken for an empty one and written over.
+      if (error.code !== 'ENOENT') throw new Error(`Settings could not be read from ${file}: ${error.message}`);
+      return { sources: {}, keys: {}, booksDir: '' };
+    }
+  }
+  const keyOf = (source, saved) => (source.key && (env[source.key] || saved.keys[source.id])) || '';
+
+  // Never includes a key, only whether there is one.
+  function sources() {
+    const saved = read();
+    return SOURCES.map(source => {
+      const hasKey = Boolean(keyOf(source, saved));
+      const on = saved.sources[source.id] ?? source.on;
+      return {
+        id: source.id, name: source.name, about: source.about, on,
+        needsKey: Boolean(source.key), keyUrl: source.keyUrl || '', hasKey,
+        keyFromEnv: Boolean(source.key && env[source.key]),
+        enabled: on && (!source.key || hasKey),
+      };
+    });
+  }
+
+  function update(patch) {
+    const saved = read();
+    const next = { sources: { ...saved.sources, ...patch.sources }, keys: { ...saved.keys, ...patch.keys }, booksDir: patch.booksDir ?? saved.booksDir };
+    for (const [id, key] of Object.entries(next.keys)) if (!key) delete next.keys[id];
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(next, null, 2), { mode: 0o600 });
+    fs.renameSync(`${file}.tmp`, file);
+    service = null;
+    for (const listener of listeners) listener();
+  }
+
+  function current() {
+    if (service) return service;
+    const saved = read();
+    const timeoutMs = Number(env.METADATA_TIMEOUT_MS) || 8000;
+    const keyed = id => ({ apiKey: keyOf(byId.get(id), saved), timeoutMs });
+    service = createService({
+      openLibrary: { application: env.OPEN_LIBRARY_APPLICATION || 'Kindred', contact: env.OPEN_LIBRARY_CONTACT || '', timeoutMs },
+      googleBooks: keyed('googleBooks'),
+      isbnDb: keyed('isbnDb'),
+      off: sources().filter(source => !source.enabled).map(source => source.id),
+    });
+    return service;
+  }
+
+  // Stands in for a metadata service, so a change takes effect at the next lookup.
+  const metadata = {
+    search: (...args) => current().search(...args),
+    enrich: (...args) => current().enrich(...args),
+    onChange: listener => listeners.push(listener),
+  };
+
+  async function check() {
+    const { providers } = await metadata.search(CHECK_BOOK);
+    return providers.map(({ providerId, resultCount, error }) => ({ id: providerId, ok: !error, found: resultCount, error: error?.message || '' }));
+  }
+
+  return { file, booksDir: () => read().booksDir, sources, update, metadata, check };
+}
+
+// The Mac's own folder window. Resolves to '' when the person cancels.
+function askForFolder(prompt) {
+  return new Promise((resolve, reject) => {
+    execFile('osascript', ['-e', 'on run argv', '-e', 'activate', '-e', 'POSIX path of (choose folder with prompt (item 1 of argv))', '-e', 'end run', prompt], (error, stdout, stderr) => {
+      if (!error) return resolve(stdout.trim());
+      return stderr.includes('-128') ? resolve('') : reject(new Error('The folder window could not be opened.'));
+    });
+  });
+}
+
+const isPlain = value => value && typeof value === 'object' && !Array.isArray(value);
+
+// Returns a message when the request is not one Kindred understands.
+function problemWith(body) {
+  if (!isPlain(body)) return 'Settings must be an object';
+  for (const part of ['sources', 'keys']) if (part in body && !isPlain(body[part])) return `${part} must be an object`;
+  for (const [id, on] of Object.entries(body.sources || {})) if (!byId.has(id) || typeof on !== 'boolean') return `Unknown source setting: ${id}`;
+  for (const [id, key] of Object.entries(body.keys || {})) {
+    if (!byId.get(id)?.key) return `${id} does not take a key`;
+    if (typeof key !== 'string' || !/^[\x21-\x7e]{0,200}$/.test(key)) return 'That key has spaces or characters a key cannot have';
+  }
+  return '';
+}
+
+export function createSettingsRouter(settings, { local, pickFolder = process.platform === 'darwin' ? askForFolder : null } = {}) {
+  const router = express.Router();
+  let picking = false;
+  const view = () => ({
+    sources: settings.sources(),
+    dataDir: path.dirname(settings.file),
+    booksDir: local?.booksDir() || '',
+    canPickFolder: Boolean(pickFolder),
+  });
+  const answer = handler => async (req, res) => {
+    try { return await handler(req, res); } catch (error) { return res.status(500).json({ error: error.message }); }
+  };
+  router.get('/', answer((_req, res) => res.json(view())));
+  router.patch('/', answer((req, res) => {
+    const problem = problemWith(req.body);
+    if (problem) return res.status(400).json({ error: problem });
+    settings.update({ sources: req.body.sources, keys: req.body.keys });
+    return res.json(view());
+  }));
+  // Without a path this opens the folder window on the computer Kindred runs on.
+  router.post('/books-folder', answer(async (req, res) => {
+    let folder = String(req.body?.path || '').trim();
+    if (!folder && pickFolder) {
+      if (picking) return res.status(409).json({ error: 'The folder window is already open. It may be behind this one.' });
+      picking = true;
+      try { folder = await pickFolder('Choose where Kindred keeps your books. The books on your shelf move there too.'); } finally { picking = false; }
+      if (!folder) return res.json({ ...view(), cancelled: true });
+    }
+    if (!path.isAbsolute(folder)) return res.status(400).json({ error: 'Give the full path of the folder' });
+    const result = local.moveBooks(path.resolve(folder), booksDir => settings.update({ booksDir }));
+    return res.json({ ...view(), ...result });
+  }));
+  router.post('/check', answer(async (_req, res) => res.json({ results: await settings.check() })));
+  return router;
+}

@@ -41,7 +41,9 @@ The app has three places:
 
 ### Book details
 
-Publisher, language and ISBN always come from one edition, and audiobook editions are ignored. **Recheck details** (Shelf and Kindle) walks through your books and shows your details beside what the sources say; only what you pick is saved, and the Kindle itself is not touched. Google Books refuses most requests without a key: set `GOOGLE_BOOKS_API_KEY` before starting the server to use it.
+Publisher, language and ISBN always come from one edition, and audiobook editions are ignored. **Recheck details** (Shelf and Kindle) walks through your books and shows your details beside what the sources say; only what you pick is saved, and the Kindle itself is not touched.
+
+Details come from Open Library, Apple Books (descriptions, genres, covers) and Wikidata (series). **Settings** (the gear) switches sources on and off, checks that they answer, and holds the Google Books, ISBNdb and Anna's Archive keys. It also sets the folder your books are kept in; changing it moves the shelf's books there, named by title and author. Keys are stored in Kindred's data folder, readable only by your user account, and are never sent back to the browser; `GOOGLE_BOOKS_API_KEY` and `ISBNDB_API_KEY` still work and take precedence.
 
 ### Design language
 
@@ -145,3 +147,21 @@ The Store also pulls the actual print replica of Público (Lisboa, Porto, Fugas,
 Ípsilon, Inimigo Público) as page images and assembles a fixed-layout PDF that
 lands in Library › Periodicals. Pages come from the same CDN the Público
 e-reader uses; no login or browser is needed.
+
+## Telegram channels
+
+Newspaper PDFs are mostly shared in Telegram channels. Kindred can scan channels
+you follow and import matching PDFs to the shelf.
+
+1. Get `api_id`/`api_hash` from https://my.telegram.org/apps (once).
+2. `pnpm --filter kindred-server telegram:login` — phone + code + 2FA; enter the
+   channel handles (or save them later in the Store tab).
+3. Store → **Telegram channels** → Scan, then Import. CLI: `telegram:pull`
+   (`--import` to store directly).
+
+Suggested channels: `jornais_e_revistas`, `jornaisdiarios_revistas_pt`,
+`jornaiserespistasportugal`, `jornaiserevistaspt`, `jornaisdeportugal`,
+`jornaisportugal`, `jornais_periodicos`.
+
+The session file lives in `<data dir>/telegram.session` (0600). Telegram is a
+user-session client, so it can read any channel the logged-in account follows.

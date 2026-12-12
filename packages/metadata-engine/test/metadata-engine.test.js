@@ -253,3 +253,10 @@ test('another edition of the same work still matches a book by its ISBN', () => 
   assert.equal(matchScore({ title: 'Neuromancer', isbn: '9780736638364' }, record), 1);
   assert.equal(matchScore({ title: 'Neuromancer', isbn: '9780307351937' }, record), 0);
 });
+
+test('the same author or the same title alone is not a match', () => {
+  const book = { title: 'A Mark of Kings', authors: ["Bryce O'Connor"] };
+  assert.equal(matchScore(book, { metadata: { title: 'Iron Prince', authors: ["Bryce O'Connor"] } }), 0);
+  assert.equal(matchScore(book, { metadata: { title: 'A Mark of Kings', authors: ['Jane Smith'] } }), 0);
+  assert.ok(matchScore(book, { metadata: { title: 'A Mark of Kings', authors: ["Bryce O'Connor", 'Luke Chmilenko'] } }) >= 0.5);
+});

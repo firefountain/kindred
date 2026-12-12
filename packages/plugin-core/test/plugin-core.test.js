@@ -128,3 +128,12 @@ test('unregisters plugins', () => {
   assert.equal(registry.unregister('temporary'), true);
   assert.equal(registry.has('temporary'), false);
 });
+
+test('politeFetch stops asking after a 429', async () => {
+  const { politeFetch } = await import('../src/index.js');
+  let calls = 0;
+  const get = politeFetch(async () => { calls += 1; return { ok: false, status: 429, headers: new Headers({ 'retry-after': '60' }) }; }, 0);
+  assert.equal((await get('https://x.test')).status, 429);
+  assert.equal((await get('https://x.test')).status, 429);
+  assert.equal(calls, 1);
+});

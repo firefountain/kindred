@@ -22,14 +22,30 @@ function safeName(value = 'book.epub', extension = '.epub') {
   return base.toLowerCase().endsWith(extension) ? base : `${base}${extension}`;
 }
 
+// A name people can read in Finder. Kept short enough for any disk.
+function shelfName(item) {
+  const name = [item.title || 'Untitled', item.authors?.[0]].filter(Boolean).join(' - ')
+    .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '');
+  return (name.slice(0, 80).toWellFormed().replace(/[. ]+$/, '') || 'Untitled');
+}
+
+// Never an existing file: the folder may hold things that are not Kindred's.
+function freePath(directory, item) {
+  const extension = item.format === 'PDF' ? '.pdf' : '.epub';
+  for (let copy = 1; ; copy += 1) {
+    const candidate = path.join(directory, `${shelfName(item)}${copy > 1 ? ` ${copy}` : ''}${extension}`);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+}
+
 export function createLocalStore(store, options = {}) {
   const dataDir = options.dataDir;
   const fetchImage = options.fetchImage;
   if (!dataDir) throw new Error('dataDir is required');
   let shelfId = SHELF_ID;
-  const booksDir = path.join(dataDir, 'local-books');
+  const defaultDir = path.join(dataDir, 'local-books');
   const coversDir = path.join(dataDir, 'covers');
-  fs.mkdirSync(booksDir, { recursive: true });
+  fs.mkdirSync(defaultDir, { recursive: true });
   fs.mkdirSync(coversDir, { recursive: true });
 
   function ensureShelf() {
@@ -60,8 +76,53 @@ export function createLocalStore(store, options = {}) {
     return items().find(item => (md5 && item.md5 === md5) || (sourceSha256 && item.sourceSha256 === sourceSha256)) || null;
   }
 
+  // Where new books go. Each book remembers its own path, so books stay
+  // findable whatever this says.
+  function booksDir() {
+    return options.booksDir?.() || defaultDir;
+  }
+
+  function usableFolder(directory) {
+    try {
+      if (!fs.statSync(directory).isDirectory()) throw new Error('not a folder');
+      fs.accessSync(directory, fs.constants.W_OK);
+    } catch {
+      throw new Error(`Kindred cannot save in ${directory}. Connect the drive it is on, or choose another folder in Settings.`);
+    }
+    return directory;
+  }
+
+  // Copies and checks every book before anything is switched over or deleted, so
+  // a full disk or an unplugged drive leaves the old files in use.
+  // ponytail: synchronous, so nothing can be added midway; make it a job if shelves reach thousands.
+  function moveBooks(directory, remember) {
+    usableFolder(directory);
+    const moves = new Map();
+    let missing = 0;
+    try {
+      for (const item of items()) {
+        const from = bookPath(item);
+        if (item.path && path.dirname(from) === directory) continue;
+        if (!fs.existsSync(from)) { missing += 1; continue; }
+        const to = freePath(directory, item);
+        fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+        moves.set(item.id, { from, to });
+        if (!fs.readFileSync(from).equals(fs.readFileSync(to))) throw new Error(`${path.basename(to)} did not copy correctly. Nothing was moved.`);
+      }
+      remember(directory);
+      if (moves.size) store.updateLibrary(shelfId, { items: items().map(item => (moves.has(item.id) ? { ...item, path: moves.get(item.id).to } : item)) });
+    } catch (error) {
+      for (const { to } of moves.values()) fs.rmSync(to, { force: true });
+      throw error;
+    }
+    for (const { from } of moves.values()) {
+      try { fs.rmSync(from, { force: true }); } catch { /* a spare copy is left behind */ }
+    }
+    return { moved: moves.size, missing };
+  }
+
   function bookPath(item) {
-    return path.join(booksDir, `${item.id}.${item.format === 'PDF' ? 'pdf' : 'epub'}`);
+    return item.path || path.join(defaultDir, `${item.id}.${item.format === 'PDF' ? 'pdf' : 'epub'}`);
   }
 
   function coverPath(item) {
@@ -90,6 +151,8 @@ export function createLocalStore(store, options = {}) {
     const sourceSha256 = sha256(buffer);
     const duplicate = findDuplicate({ md5: input.md5, sourceSha256 });
     if (duplicate) return { duplicate: true, item: duplicate };
+
+    usableFolder(booksDir());
 
     const isPdf = String(input.format || '').toUpperCase() === 'PDF';
     const embedded = isPdf ? { metadata: {} } : readEpub(buffer);
@@ -130,7 +193,8 @@ export function createLocalStore(store, options = {}) {
     const embeddedCover = embedded.cover?.bytes || input.cover || null;
     const fallbackCover = embeddedCover ? null : await coverBytes(item, input.searchResult);
 
-    const tempPath = path.join(booksDir, `.${crypto.randomUUID()}.tmp`);
+    // From here on nothing waits, so the folder cannot change underneath.
+    const tempPath = path.join(booksDir(), `.${crypto.randomUUID()}.tmp`);
     fs.writeFileSync(tempPath, buffer, { flag: 'wx' });
     let writeback = { attempted: !isPdf, verified: false };
     if (!isPdf) try {
@@ -170,7 +234,8 @@ export function createLocalStore(store, options = {}) {
       item.metadataSource.coverUrl = item.metadataSource.coverUrl || 'embedded EPUB';
     }
 
-    fs.renameSync(tempPath, bookPath(item));
+    item.path = freePath(booksDir(), item);
+    fs.renameSync(tempPath, item.path);
 
     const shelf = store.get(shelfId);
     store.updateLibrary(shelfId, { items: [...(shelf?.items || []), item], lastAddedAt: now });
@@ -196,5 +261,5 @@ export function createLocalStore(store, options = {}) {
     return { item, buffer: fs.readFileSync(file) };
   }
 
-  return { get shelfId() { return shelfId; }, ensureShelf, items, addBook, removeBook, readBookFile, bookPath };
+  return { get shelfId() { return shelfId; }, ensureShelf, items, addBook, removeBook, readBookFile, bookPath, booksDir, moveBooks };
 }

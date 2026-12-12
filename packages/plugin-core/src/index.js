@@ -132,3 +132,22 @@ export function createPluginRegistry() {
     },
   };
 }
+
+/**
+ * Wraps fetch for a free service with a request limit: requests start at least
+ * `spacing` ms apart, and after a 429 none are sent until the service allows it.
+ */
+export function politeFetch(transport, spacing) {
+  let nextStart = 0;
+  let resumeAt = 0;
+  return async (url, init = {}) => {
+    const { timeoutMs = 8000, ...options } = init;
+    const wait = Math.max(0, nextStart - Date.now());
+    nextStart = Date.now() + wait + spacing;
+    if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+    if (Date.now() < resumeAt) return { ok: false, status: 429 };
+    const response = await transport(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+    if (response.status === 429) resumeAt = Date.now() + (Number(response.headers?.get?.('retry-after')) || 30) * 1000;
+    return response;
+  };
+}

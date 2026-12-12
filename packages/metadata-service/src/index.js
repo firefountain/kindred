@@ -24,6 +24,13 @@ function withCleanTags(metadata, limit) {
   return metadata.tags ? { ...metadata, tags: cleanTags(metadata.tags).slice(0, limit) } : metadata;
 }
 
+// Tags are merged across records. Apple's few genres say more than a library's
+// subject headings, so the headings only count when Apple does not know the book.
+function onlyCleanestTags(records) {
+  if (!records.some(record => record.providerId === 'appleBooks' && record.metadata.tags?.length)) return records;
+  return records.map(record => (record.providerId === 'appleBooks' ? record : { ...record, metadata: { ...record.metadata, tags: [] } }));
+}
+
 function normalizeProviderResults(results = []) {
   return results
     .filter(result => result && !isAudioEdition({ publisher: (result.metadata || result).publisher }))
@@ -173,7 +180,7 @@ export function createMetadataService(options = {}) {
         confidence: context.baseConfidence ?? 0.9,
         metadata: withCleanTags(metadata),
       },
-      ...selectBestPerProvider(searchResult.candidates, searchResult.query),
+      ...onlyCleanestTags(selectBestPerProvider(searchResult.candidates, searchResult.query)),
     ];
 
     return {

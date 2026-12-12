@@ -73,12 +73,22 @@ function compareRecords(anchor = {}, candidate = {}) {
   if (aIsbn && cIsbn) return { score: aIsbn === cIsbn ? 1 : 0, comparable: true };
   if (a.asin && c.asin && a.asin === c.asin) return { score: 1, comparable: true };
 
+  // Both must fit: another book by this author, or another author's book with
+  // this title, is a different book however well the other half matches.
   let total = 0;
   let signals = 0;
-  if (a.title && c.title) { total += titleSimilarity(a.title, c.title); signals += 1; }
+  if (a.title && c.title) {
+    const similarity = titleSimilarity(a.title, c.title);
+    if (similarity < 0.5) return { score: 0, comparable: true };
+    total += similarity; signals += 1;
+  }
   const aAuthors = tokenSet((a.authors || []).join(' '));
   const cAuthors = tokenSet((c.authors || []).join(' '));
-  if (aAuthors.size && cAuthors.size) { total += jaccard(aAuthors, cAuthors); signals += 1; }
+  if (aAuthors.size && cAuthors.size) {
+    const similarity = jaccard(aAuthors, cAuthors);
+    if (!similarity) return { score: 0, comparable: true };
+    total += similarity; signals += 1;
+  }
 
   return { score: signals ? total / signals : 0, comparable: signals > 0 };
 }
@@ -217,7 +227,12 @@ function conflictKey(field, value) {
 }
 
 function dedupe(values) {
-  return [...new Set(values.map(value => String(value).trim()).filter(Boolean))];
+  // "Science Fiction" and "Science fiction" are one tag; the first spelling wins.
+  const seen = new Map();
+  for (const value of values.map(value => String(value).trim()).filter(Boolean)) {
+    if (!seen.has(value.toLowerCase())) seen.set(value.toLowerCase(), value);
+  }
+  return [...seen.values()];
 }
 
 export function rankCoverCandidates(covers = [], options = {}) {

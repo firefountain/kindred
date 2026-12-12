@@ -3,15 +3,15 @@
    --k-alarm red pen: failed, or about to delete. Nothing else.
    Books speak in --k-font-book, Kindred speaks in --k-font. */
 :root {
-  color-scheme: light dark;
-  --k-screen: #e5e7e2;
-  --k-paper: #f3f4f1;
-  --k-line: #c2c7bf;
-  --k-mid: #565c55;
-  --k-ink: #161917;
+  color-scheme: light dark; /* Settings narrows this to one of them. */
+  --k-screen: light-dark(#e5e7e2, #161917);
+  --k-paper: light-dark(#f3f4f1, #212522);
+  --k-line: light-dark(#c2c7bf, #3d443f);
+  --k-mid: light-dark(#565c55, #a6ada5);
+  --k-ink: light-dark(#161917, #e9ece6);
   --k-mark: #d6f36b;
   --k-on-mark: #161917;
-  --k-alarm: #a32d16;
+  --k-alarm: light-dark(#a32d16, #ff9c82);
   --k-radius-book: 1px 3px 3px 1px;
   --k-radius: 8px;
   --k-radius-device: 18px;
@@ -19,17 +19,6 @@
   --k-font-book: Literata, Georgia, serif;
   --k-font-data: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --k-screen: #161917;
-    --k-paper: #212522;
-    --k-line: #3d443f;
-    --k-mid: #a6ada5;
-    --k-ink: #e9ece6;
-    --k-alarm: #ff9c82;
-  }
-}
-
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--k-screen); color: var(--k-ink); font: 15px/1.4 var(--k-font); }
 h1, h2, h3, p, ul { margin: 0; }

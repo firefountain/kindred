@@ -15,7 +15,8 @@ import { createStoreRouter, fetchImage } from './storeApi.js';
 import { createLocalStore } from './localStore.js';
 import { expandBookUploads, ARCHIVE_EXTENSIONS } from './archiveIntake.js';
 import { prepareReviewedBook, matchReviewedMetadata } from './importPreparation.js';
-import { plainText, enrichLibraryItem, searchMetadataForItem } from './enrichment.js';
+import { plainText, enrichLibraryItem, searchMetadataForItem, useMetadataService } from './enrichment.js';
+import { createSettings, createSettingsRouter } from './settings.js';
 
 const PORT = Number(process.env.PORT || 4311);
 const ROOT = path.resolve(process.cwd(), '..');
@@ -105,7 +106,9 @@ export function createApp(options = {}) {
 
   if (options.migrateLegacy ?? !options.dataDir) migrateLegacyState();
   const store = createLibraryStore(DATA_DIR);
-  const local = options.local || createLocalStore(store, { dataDir: DATA_DIR, fetchImage: options.fetchImage || fetchImage });
+  const settings = options.settings || createSettings(DATA_DIR);
+  useMetadataService(settings.metadata);
+  const local = options.local || createLocalStore(store, { dataDir: DATA_DIR, booksDir: settings.booksDir, fetchImage: options.fetchImage || fetchImage });
   local.ensureShelf();
   const jobs = new Map();
 
@@ -328,10 +331,7 @@ export function createApp(options = {}) {
   app.get('/api/v1/health', (_req, res) => res.json({ ok: true, apiVersion: 1 }));
   app.get('/api/v1/providers', (_req, res) => res.json({
     providers: [
-      { id: 'open-library', name: 'Open Library', free: true, enabled: true },
-      { id: 'google-books', name: 'Google Books', free: true, enabled: true, keyConfigured: Boolean(process.env.GOOGLE_BOOKS_API_KEY) },
-      { id: 'crossref', name: 'Crossref', free: true, enabled: true },
-      { id: 'isbndb', name: 'ISBNdb', free: false, enabled: Boolean(process.env.ISBNDB_API_KEY) },
+      ...settings.sources(),
       { id: 'goodreads-export', name: 'Goodreads Library Export', free: true, enabled: true, mode: 'csv-import' },
     ],
   }));
@@ -800,7 +800,8 @@ export function createApp(options = {}) {
 
   // Share the single library store with the v2 router so v1 and v2 writes don't
   // race on two separate in-memory instances over the same JSON file.
-  app.use('/api/v2/metadata', createMetadataRouter({ store }));
+  app.use('/api/v2/metadata', createMetadataRouter({ store, service: settings.metadata }));
+  app.use('/api/v1/settings', createSettingsRouter(settings, { local }));
   app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, lock: withMtpLock, upload: kindle.uploadBookToKindle }));
 
   return { app, store, jobs, dataDir: DATA_DIR, security, withMtpLock };

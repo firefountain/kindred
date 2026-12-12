@@ -44,6 +44,7 @@ let serviceInstance = null;
 export function useMetadataService(service) {
   serviceInstance = service;
   metadataCache.clear();
+  service.onChange?.(() => metadataCache.clear());
 }
 function getService() {
   if (!serviceInstance) serviceInstance = createMetadataService();

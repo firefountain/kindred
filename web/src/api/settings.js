@@ -1,0 +1,9 @@
+import { apiRequest } from './client.js';
+
+export const getSettings = () => apiRequest('/api/v1/settings');
+export const saveSettings = patch => apiRequest('/api/v1/settings', { method: 'PATCH', body: patch });
+export const checkSources = () => apiRequest('/api/v1/settings/check', { method: 'POST' });
+export const getStoreStatus = () => apiRequest('/api/v1/store/status');
+export const saveStoreKey = key => apiRequest('/api/v1/store/key', { method: 'PUT', body: { key } });
+export const forgetStoreKey = () => apiRequest('/api/v1/store/key', { method: 'DELETE' });
+export const moveBooksFolder = path => apiRequest('/api/v1/settings/books-folder', { method: 'POST', body: { path } });

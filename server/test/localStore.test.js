@@ -123,3 +123,40 @@ test('removes a book and its files', async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test('moves the shelf to a chosen folder, and leaves it alone when a copy fails', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({}) });
+  try {
+    const { dir, store } = setup();
+    let chosen = '';
+    const local = createLocalStore(store, { dataDir: dir, booksDir: () => chosen });
+    const remember = value => { chosen = value; };
+    const { item } = await local.addBook({ buffer: fixture(), md5: 'e'.repeat(32), fileName: 'a.epub' });
+    // A book saved before paths were remembered, named by its id.
+    const legacy = path.join(dir, 'local-books', `${item.id}.epub`);
+    fs.renameSync(item.path, legacy);
+    store.updateLibrary(local.shelfId, { items: [{ ...item, path: undefined }] });
+
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'kindred-chosen-'));
+    const theirs = path.join(folder, 'Old title - Old Author.epub');
+    fs.writeFileSync(theirs, 'not Kindred\'s');
+
+    assert.throws(() => local.moveBooks(folder, () => { throw new Error('disk full'); }), /disk full/);
+    assert.deepEqual(fs.readdirSync(folder), [path.basename(theirs)]);
+    assert.ok(local.readBookFile(item.id));
+    assert.throws(() => local.moveBooks(path.join(folder, 'nope'), remember), /cannot save/);
+
+    assert.deepEqual(local.moveBooks(folder, remember), { moved: 1, missing: 0 });
+    assert.equal(fs.readFileSync(theirs, 'utf8'), 'not Kindred\'s');
+    assert.equal(local.bookPath(local.items()[0]), path.join(folder, 'Old title - Old Author 2.epub'));
+    assert.ok(local.readBookFile(item.id));
+    assert.equal(fs.existsSync(legacy), false);
+    assert.deepEqual(local.moveBooks(folder, remember), { moved: 0, missing: 0 });
+
+    fs.rmSync(folder, { recursive: true });
+    await assert.rejects(local.addBook({ buffer: fixture({ cover: false }), md5: 'f'.repeat(32) }), /cannot save/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

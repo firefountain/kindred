@@ -13,7 +13,7 @@ const ENTITIES = {
 };
 
 test('finds the series and number from the work, not a film, edition or study of it', async () => {
-  const plugin = createWikidataPlugin({ fetch: async url => ({ ok: true, json: async () => (url.searchParams.get('action') === 'query'
+  const plugin = createWikidataPlugin({ spacingMs: 0, fetch: async url => ({ ok: true, json: async () => (url.searchParams.get('action') === 'query'
     ? { query: { search: ['Q2', 'Q3', 'Q4', 'Q1'].map(title => ({ title })) } }
     : { entities: Object.fromEntries(url.searchParams.get('ids').split('|').map(id => [id, ENTITIES[id]])) }) }) });
   const found = await plugin.search({ title: 'Neuromancer', authors: ['William Gibson'] });
@@ -23,7 +23,7 @@ test('finds the series and number from the work, not a film, edition or study of
 });
 
 test('returns nothing when the search is empty', async () => {
-  const plugin = createWikidataPlugin({ fetch: async () => ({ ok: true, json: async () => ({ query: { search: [] } }) }) });
+  const plugin = createWikidataPlugin({ spacingMs: 0, fetch: async () => ({ ok: true, json: async () => ({ query: { search: [] } }) }) });
   assert.deepEqual(await plugin.search({ title: 'Nothing' }), []);
   assert.deepEqual(await plugin.search({ isbn: '123' }), []);
 });

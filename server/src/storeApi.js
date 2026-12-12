@@ -4,6 +4,7 @@ import path from 'node:path';
 import express from 'express';
 import { createAnnasProvider } from '@kindred/provider-annas-archive';
 import { createPublicationsProvider } from '@kindred/provider-publications';
+import { readConfig, writeConfig, readSession, createTelegramClient, scanChannels, downloadPdf, normalizeChannel } from '@kindred/source-telegram';
 import { createLocalStore } from './localStore.js';
 import { prepareReviewedBook } from './importPreparation.js';
 import { uploadBookToKindle } from './kindleMtp.js';
@@ -169,6 +170,72 @@ export function createStoreRouter(options = {}) {
   router.get('/downloads', (_req, res) => {
     pruneJobs();
     return res.json({ downloads: [...jobs.values()].map(publicJob).reverse() });
+  });
+
+  function telegramStatus() {
+    const config = readConfig(dataDir);
+    return { configured: Boolean(config.apiId && config.apiHash && readSession(dataDir)), channels: config.channels || [], terms: config.terms || [] };
+  }
+
+  async function withTelegram(task) {
+    const config = readConfig(dataDir);
+    const session = readSession(dataDir);
+    if (!config.apiId || !config.apiHash || !session) {
+      const error = new Error('Run telegram:login first');
+      error.code = 'telegram-not-configured';
+      throw error;
+    }
+    const client = createTelegramClient({ dataDir, apiId: config.apiId, apiHash: config.apiHash });
+    await client.connect();
+    try { return await task(client, config); }
+    finally { await client.disconnect().catch(() => undefined); }
+  }
+
+  router.get('/telegram/status', (_req, res) => res.json(telegramStatus()));
+
+  router.put('/telegram/channels', (req, res) => {
+    const channels = [...new Set((req.body?.channels || []).map(normalizeChannel).filter(Boolean))];
+    const config = readConfig(dataDir);
+    writeConfig(dataDir, { ...config, channels });
+    return res.json(telegramStatus());
+  });
+
+  router.post('/telegram/scan', async (req, res) => {
+    try {
+      const result = await withTelegram((client, config) =>
+        scanChannels(client, config, { sinceDays: Number(req.body?.sinceDays) || 2 }));
+      return res.json({
+        found: result.found.map(({ message, ...rest }) => rest),
+        errors: result.errors,
+      });
+    } catch (error) {
+      return res.status(error.code === 'telegram-not-configured' ? 400 : 502).json({ error: error.message });
+    }
+  });
+
+  router.post('/telegram/import', async (req, res) => {
+    const channel = normalizeChannel(req.body?.channel);
+    const messageId = Number(req.body?.messageId);
+    if (!channel || !messageId) return res.status(400).json({ error: 'channel and messageId are required' });
+    try {
+      const result = await withTelegram(async client => {
+        const messages = await client.getMessages(channel, { ids: [messageId] });
+        const message = messages?.[0];
+        if (!message) throw new Error('Message not found');
+        const pdf = await downloadPdf(client, { message, name: req.body?.name });
+        return local.addBook({
+          buffer: pdf.buffer,
+          md5: pdf.md5,
+          fileName: pdf.fileName,
+          type: 'periodical',
+          format: 'PDF',
+          tags: ['news', `telegram:${channel}`],
+        });
+      });
+      return res.status(201).json({ item: result.item, duplicate: result.duplicate });
+    } catch (error) {
+      return res.status(502).json({ error: error.message });
+    }
   });
 
   router.get('/publications', (_req, res) => {

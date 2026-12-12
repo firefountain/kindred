@@ -6,11 +6,9 @@ import { authorsLine, formatBytes, plural } from '../library/books.js';
 
 const props = defineProps({ shelfItems: { type: Array, required: true } });
 // `arrived` fires once a download has landed, so the shelf can be reloaded.
-const emit = defineEmits(['arrived']);
+const emit = defineEmits(['arrived', 'settings']);
 
 const status = ref({ configured: false, keyConfigured: false, reachable: false });
-const keyInput = ref('');
-const savingKey = ref(false);
 const query = ref('');
 const searching = ref(false);
 const source = ref('');
@@ -20,6 +18,10 @@ const downloads = ref([]);
 const tracked = ref({});
 const publications = ref([]);
 const printEditions = ref([]);
+const telegram = ref({ configured: false, channels: [] });
+const channelInput = ref('');
+const scanning = ref(false);
+const telegramHits = ref([]);
 const building = ref('');
 let poller = null;
 
@@ -61,22 +63,6 @@ async function loadStatus() {
   try { status.value = await call('/status'); } catch { /* offline */ }
 }
 
-async function saveKey() {
-  if (!keyInput.value.trim()) return;
-  savingKey.value = true;
-  message.value = '';
-  try {
-    status.value = await call('/key', { method: 'PUT', body: JSON.stringify({ key: keyInput.value.trim() }) });
-    keyInput.value = '';
-  } catch (error) { message.value = error.message; }
-  finally { savingKey.value = false; }
-}
-
-async function clearKey() {
-  try { status.value = await call('/key', { method: 'DELETE' }); }
-  catch (error) { message.value = error.message; }
-}
-
 async function loadPublications() {
   try { const payload = await call('/publications'); publications.value = payload.publications || []; printEditions.value = payload.print || []; }
   catch { /* none */ }
@@ -108,6 +94,36 @@ async function buildPrint(edition) {
   } finally {
     building.value = '';
   }
+}
+
+async function loadTelegram() {
+  try { telegram.value = await call('/telegram/status'); channelInput.value = (telegram.value.channels || []).join(', '); }
+  catch { /* none */ }
+}
+
+async function saveChannels() {
+  try { telegram.value = await call('/telegram/channels', { method: 'PUT', body: JSON.stringify({ channels: channelInput.value.split(',') }) }); }
+  catch (error) { message.value = error.message; }
+}
+
+async function scanTelegram() {
+  scanning.value = true;
+  message.value = 'Scanning Telegram channels…';
+  try {
+    const payload = await call('/telegram/scan', { method: 'POST', body: JSON.stringify({ sinceDays: 2 }) });
+    telegramHits.value = payload.found || [];
+    message.value = payload.found?.length ? `${payload.found.length} file(s) found.` : 'No PDFs found in the last 2 days.';
+  } catch (error) { message.value = error.message; }
+  finally { scanning.value = false; }
+}
+
+async function importTelegram(hit) {
+  message.value = `Importing “${hit.name}”…`;
+  try {
+    await call('/telegram/import', { method: 'POST', body: JSON.stringify({ channel: hit.channel, messageId: hit.messageId, name: hit.name }) });
+    message.value = `Imported “${hit.name}” to Periodicals.`;
+    telegramHits.value = telegramHits.value.filter(item => item.messageId !== hit.messageId || item.channel !== hit.channel);
+  } catch (error) { message.value = error.message; }
 }
 
 async function search() {
@@ -160,7 +176,7 @@ async function pollDownloads() {
 function startPolling() { if (!poller) poller = setInterval(pollDownloads, 1200); pollDownloads(); }
 function stopPolling() { clearInterval(poller); poller = null; }
 
-onMounted(() => { loadStatus(); loadPublications(); startPolling(); });
+onMounted(() => { loadStatus(); loadPublications(); loadTelegram(); startPolling(); });
 onBeforeUnmount(stopPolling);
 </script>
 
@@ -174,14 +190,9 @@ onBeforeUnmount(stopPolling);
       </form>
       <div class="state k-muted">
         <span role="status">{{ source && !searching ? `${plural(results.length, 'EPUB')} found` : status.reachable ? 'Connected to Anna’s Archive' : 'Anna’s Archive is not reachable right now' }}</span>
-        <span v-if="configured" class="key">Member key saved <KButton variant="ghost" @click="clearKey">Forget key</KButton></span>
+        <KButton v-if="!configured" variant="ghost" @click="emit('settings')">Add a member key for faster downloads</KButton>
       </div>
       <p v-if="message" class="k-alarm" role="alert">{{ message }}</p>
-
-      <form v-if="!configured" class="key-form" @submit.prevent="saveKey">
-        <label for="store-key"><strong>Add your Anna’s Archive key</strong><br><span class="k-muted">Optional. Members get faster downloads and skip the browser check. It is under Account on Anna’s Archive.</span></label>
-        <div><input id="store-key" v-model="keyInput" type="password" autocomplete="off" class="k-input"><KButton type="submit" :working="savingKey">{{ savingKey ? 'Saving' : 'Save key' }}</KButton></div>
-      </form>
 
       <ul v-if="results.length" class="results">
         <li v-for="result in results" :key="result.md5">
@@ -216,11 +227,6 @@ onBeforeUnmount(stopPolling);
 .search .searchbox { flex: 1 1 300px; min-height: 56px; border-color: var(--k-ink); font-size: 18px; }
 .search .k-button { min-height: 56px; padding: 0 26px; }
 .state { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; min-height: 44px; margin: 8px 0; font-size: 14px; }
-.key { display: flex; align-items: center; }
-.key-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 32px; padding: 18px 0; border-top: 1px solid var(--k-line); }
-.key-form label { flex: 1 1 300px; max-width: 60ch; }
-.key-form div { flex: 1 1 300px; display: flex; gap: 8px; }
-.key-form .k-button { flex: none; }
 .results { border-top: 2px solid var(--k-ink); }
 .results li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px 0; border-bottom: 1px solid var(--k-line); }
 .thumb { flex: none; width: 60px; }

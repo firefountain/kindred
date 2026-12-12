@@ -1,11 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { Search } from 'lucide-vue-next';
+import { Search, Settings } from 'lucide-vue-next';
 import { KButton, KEmptyState } from '@kindred/ui';
 import ConfirmDialog from './components/ConfirmDialog.vue';
 import BookView from './views/BookView.vue';
 import CompareView from './views/CompareView.vue';
 import KindleView from './views/KindleView.vue';
+import SettingsView from './views/SettingsView.vue';
 import ShelfView from './views/ShelfView.vue';
 import StoreView from './views/StoreView.vue';
 import { metadataStore } from './stores/metadata.js';
@@ -317,7 +318,8 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
       <button type="button" :aria-current="view === 'kindle' ? 'page' : undefined" @click="show('kindle')">Kindle <span v-if="kindleLibrary">{{ kindleItems.length }}</span></button>
     </nav>
     <select v-if="shelves.length > 1" v-model="activeLibraryId" class="k-input shelf-picker" aria-label="Choose a shelf" :disabled="Boolean(selected || sendingId)" @change="picked = []; openLibrary(activeLibraryId)"><option v-for="lib in shelves" :key="lib.id" :value="lib.id">{{ lib.name }} ({{ lib.itemCount }})</option></select>
-    <label v-if="view !== 'store' && !selected" class="searchbox"><Search :size="17" aria-hidden="true" /><input v-model="filter" type="search" :aria-label="view === 'kindle' ? 'Search the Kindle' : 'Search your shelf'" placeholder="Title, author, series or tag"></label>
+    <label v-if="['shelf', 'kindle'].includes(view) && !selected" class="searchbox"><Search :size="17" aria-hidden="true" /><input v-model="filter" type="search" :aria-label="view === 'kindle' ? 'Search the Kindle' : 'Search your shelf'" placeholder="Title, author, series or tag"></label>
+    <button type="button" class="gear" aria-label="Settings" :aria-current="view === 'settings' ? 'page' : undefined" @click="show('settings')"><Settings :size="20" aria-hidden="true" /></button>
   </header>
 
   <div role="status"><div v-if="scanMessage && !loadError" class="notice" :class="{ 'is-failed': messageFailed }"><span>{{ scanMessage }}</span><KButton variant="ghost" @click="scanMessage = ''">Dismiss</KButton></div></div>
@@ -347,7 +349,8 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     @send="sendBooks([saved], editingLibraryId)"
     @remove="removeFromKindle(saved)"
   />
-  <StoreView v-else-if="view === 'store'" :shelf-items="items" @arrived="reloadShelf" />
+  <StoreView v-else-if="view === 'store'" :shelf-items="items" @arrived="reloadShelf" @settings="show('settings')" />
+  <SettingsView v-else-if="view === 'settings'" />
   <KindleView
     v-else-if="view === 'kindle'"
     :library="kindleLibrary"

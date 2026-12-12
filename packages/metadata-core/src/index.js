@@ -175,6 +175,7 @@ export function cleanLookupTitle(value = '', authors = []) {
 /** Readable text from an HTML description, keeping paragraph breaks. */
 export function plainText(value = '') {
   return String(value)
+    .replace(/<\/?(?:i|b|em|strong|span|u|a)\b[^>]*>/gi, '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n\n')
     .replace(/<[^>]+>/g, ' ')

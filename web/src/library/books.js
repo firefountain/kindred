@@ -12,7 +12,7 @@ const SOURCES = {
   wikidata: 'Wikidata',
   libraryOfCongress: 'Library of Congress',
   crossref: 'Crossref',
-  isbndb: 'ISBNdb',
+  isbnDb: 'ISBNdb',
   annasArchive: 'Anna’s Archive',
   'annas-archive': 'Anna’s Archive',
   manual: 'You',

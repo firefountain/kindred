@@ -6,7 +6,9 @@
     "start": "node --import ./src/mtpCleanupPatch.js src/index.js",
     "mtp:probe": "node --import ./src/mtpCleanupPatch.js scripts/mtp-probe.js",
     "test": "node --test",
-    "annas:probe": "node scripts/annas-probe.js"
+    "annas:probe": "node scripts/annas-probe.js",
+    "telegram:login": "node scripts/telegram-login.js",
+    "telegram:pull": "node scripts/telegram-pull.js"
   },
   "dependencies": {
     "@kindred/epub-core": "workspace:*",
@@ -18,7 +20,8 @@
     "multer": "^2.0.2",
     "webmtp": "0.3.3",
     "@kindred/provider-annas-archive": "workspace:*",
-    "@kindred/provider-publications": "workspace:*"
+    "@kindred/provider-publications": "workspace:*",
+    "@kindred/source-telegram": "workspace:*"
   },
   "version": "0.17.0"
 }
