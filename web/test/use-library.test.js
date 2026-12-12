@@ -61,9 +61,51 @@ test('scan uses its own flag and ignores repeat clicks', async () => {
   library.scan();
   assert.equal(library.scanning.value, true);
   assert.equal(library.loading.value, false);
-  gate.resolve({ library: { id: 'lib_k' }, items: [], device: { connected: true } });
+  gate.resolve({ library: { id: 'lib_k', kind: 'kindle-mtp' }, items: [{ id: 'k1', title: 'On device' }], device: { connected: true } });
   await first;
   assert.equal(calls, 1);
   assert.equal(library.scanning.value, false);
+  // The scan fills the Kindle view and leaves the shelf alone.
+  assert.equal(library.activeLibraryId.value, '');
+  assert.equal(library.kindleLibrary.value.id, 'lib_k');
+  assert.deepEqual(library.kindleItems.value.map(item => item.id), ['k1']);
+  assert.equal(library.items.value.length, 0);
+  assert.equal(library.device.value.connected, true);
+});
+
+test('startup opens the shelf and loads the last Kindle scan separately', async () => {
+  const opened = [];
+  const library = useLibrary({
+    api: {
+      listLibraries: async () => ({ activeLibraryId: 'lib_k', libraries: [
+        { id: 'lib_k', kind: 'kindle-mtp', lastScannedAt: '2026-12-01' },
+        { id: 'lib_l', kind: 'local' },
+      ] }),
+      openLibrary: async (id, options) => {
+        opened.push([id, options?.persist]);
+        return { library: { id }, items: [{ id: `${id}-item` }], device: { connected: false } };
+      },
+    },
+  });
+  await library.loadLibraries();
   assert.equal(library.activeLibraryId.value, 'lib_l');
+  assert.deepEqual(library.items.value.map(item => item.id), ['lib_l-item']);
+  assert.equal(library.kindleLibrary.value.id, 'lib_k');
+  assert.deepEqual(library.kindleItems.value.map(item => item.id), ['lib_k-item']);
+  assert.ok(opened.every(([, persist]) => persist === false));
+});
+
+test('catalogue sync targets the Kindle library, not the shelf', async () => {
+  const synced = [];
+  const library = useLibrary({
+    api: {
+      listLibraries: async () => ({ libraries: [{ id: 'lib_l', kind: 'local' }, { id: 'lib_k', kind: 'kindle-mtp' }] }),
+      openLibrary: async id => ({ library: { id }, items: [], device: { connected: false } }),
+      syncPreview: async id => { synced.push(['preview', id]); return { preview: { changedEntries: 1 } }; },
+      syncToKindle: async id => { synced.push(['sync', id]); return { result: { verified: true, changedEntries: 1 } }; },
+    },
+  });
+  await library.loadLibraries();
+  await library.syncToKindle(() => true);
+  assert.deepEqual(synced, [['preview', 'lib_k'], ['sync', 'lib_k']]);
 });

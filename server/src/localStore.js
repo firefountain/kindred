@@ -112,7 +112,7 @@ export function createLocalStore(store, options = {}) {
       format: 'EPUB',
       fileName: safeName(input.fileName),
       size: buffer.byteLength,
-      source: 'annas-archive',
+      source: input.source || 'annas-archive',
       sourceUrl: input.sourceUrl || '',
       md5: input.md5 || '',
       sourceSha256,

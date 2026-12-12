@@ -120,3 +120,15 @@ button:disabled { cursor:not-allowed;opacity:.62; }
 .import-fields input,.import-fields textarea { width:100%;min-width:0;border:1px solid #d9dbd3;background:#fff;border-radius:8px;padding:9px 10px;font:inherit;text-transform:none; }
 .import-warning { color:#8e4a28;font-size:11px; }
 @media(max-width:680px){.import-scrim{padding:0}.import-review{width:100vw;max-height:100dvh;height:100dvh;border-radius:0}.import-book{grid-template-columns:1fr}.import-cover{margin:auto}}
+
+/* Shelf / Kindle views */
+button.device { width:100%;text-align:left;color:inherit;font:inherit;cursor:pointer; }
+.status-line { margin:-8px 0 16px;color:#5d6258;font-size:13px; }
+.type-tabs { display:flex;gap:6px;flex-wrap:wrap; }
+.type-tabs button { display:flex;align-items:center;gap:6px;border:1px solid #dedfd9;background:#fff;color:#4c5048;border-radius:999px;padding:7px 12px;font-size:13px;cursor:pointer; }
+.type-tabs button span { color:#8a8e85;font-size:12px; }
+.type-tabs button.active { background:#20211f;border-color:#20211f;color:#fff; }
+.type-tabs button.active span { color:#c9ccc4; }
+.chips .on-kindle { background:#e7f3c4;color:#3f5212; }
+@media (max-width: 900px) { .toolbar { flex-direction:column;align-items:stretch;gap:12px; } .toolbar label { width:100%; } }
+.drawer-footer .danger { color:#a3321f;border-color:#e8c4bb; }

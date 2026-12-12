@@ -909,3 +909,49 @@ export async function uploadBookToKindle({ filename, bytes, Mtp: MtpClass = Mtp 
     await releaseMtp(mtp);
   }
 }
+
+// Finds a file under /documents by its relative path ("Book.epub" or "sub/Book.epub").
+async function findDocumentByPath(mtp, relativePath) {
+  const segments = String(relativePath || '').split('/').map(part => part.trim()).filter(Boolean);
+  if (!segments.length) return null;
+  const roots = await rootObjects(mtp);
+  let current = roots.find(info => info.isFolder && info.filename.toLowerCase() === 'documents');
+  for (const segment of segments) {
+    if (!current) return null;
+    const children = await getHandles(mtp, current.handle, current.storageId);
+    let next = null;
+    for (const handle of children) {
+      const info = await getObjectInfo(mtp, handle).catch(() => null);
+      if (info && info.filename.toLowerCase() === segment.toLowerCase()) { next = info; break; }
+    }
+    current = next;
+  }
+  return current || null;
+}
+
+// Deletes one book file from the Kindle. MTP handles are not guaranteed to
+// survive a reconnect, so the scanned handle is only trusted when it still
+// names the same file; otherwise the file is located again by its path.
+// Folders (Amazon .sdr packages) are refused so a delete can never recurse
+// into reading notes or other books.
+export async function deleteBookFromKindle({ handle, fileName, relativePath, Mtp: MtpClass = Mtp } = {}) {
+  if (!fileName) throw new Error('A file name is required to delete a book from the Kindle');
+  const mtp = await openMtpSession(MtpClass, 'MTP open session for delete');
+  try {
+    let target = handle ? await getObjectInfo(mtp, handle).catch(() => null) : null;
+    if (!target || target.filename.toLowerCase() !== String(fileName).toLowerCase()) {
+      target = await findDocumentByPath(mtp, relativePath || fileName);
+    }
+    if (!target) {
+      const error = new Error(`"${fileName}" is no longer on the Kindle`);
+      error.code = 'NOT_FOUND';
+      throw error;
+    }
+    if (target.isFolder) throw new Error(`"${fileName}" is a folder on the Kindle; Kindred only removes book files`);
+    await deleteObject(mtp, target.handle);
+    const stillThere = await getObjectInfo(mtp, target.handle).catch(() => null);
+    return { deleted: true, verified: !stillThere, handle: target.handle, filename: target.filename };
+  } finally {
+    await releaseMtp(mtp);
+  }
+}

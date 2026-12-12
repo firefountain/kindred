@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from 'vue';
-import { BookOpen, Check, RefreshCw, Sparkles, X , Send } from 'lucide-vue-next';
+import { BookOpen, Check, RefreshCw, Send, Sparkles, Trash2, X } from 'lucide-vue-next';
 import MetadataInspector from './MetadataInspector.vue';
 
 // `item` is the selected book (a reactive object owned by the parent); its
@@ -14,8 +14,10 @@ const props = defineProps({
   libraryId: { type: String, default: '' },
   canSend: { type: Boolean, default: false },
   sending: { type: Boolean, default: false },
+  canRemove: { type: Boolean, default: false },
+  removing: { type: Boolean, default: false },
 });
-const emit = defineEmits(['close', 'save', 'refresh-metadata', 'open-inspector', 'close-inspector', 'apply-inspector', 'send']);
+const emit = defineEmits(['close', 'save', 'refresh-metadata', 'open-inspector', 'close-inspector', 'apply-inspector', 'send', 'remove']);
 
 const tagInput = ref('');
 
@@ -82,6 +84,7 @@ function sourceLabel(field) {
       </div>
       <footer class="drawer-footer">
         <button v-if="canSend" class="secondary" type="button" :disabled="sending" @click="emit('send')"><Send :size="17" /> {{ sending ? 'Sending…' : 'Send to Kindle' }}</button>
+        <button v-if="canRemove" class="secondary danger" type="button" :disabled="removing" @click="emit('remove')"><Trash2 :size="17" /> {{ removing ? 'Removing…' : 'Remove from Kindle' }}</button>
         <button class="secondary" type="button" @click="emit('close')">Cancel</button>
         <button class="primary" type="button" :disabled="saving" @click="emit('save')"><Check :size="17" /> {{ saving ? 'Saving…' : 'Save changes' }}</button>
       </footer>

@@ -86,3 +86,18 @@ test('describeUploadError lists per-file errors from a 422', async () => {
     },
   );
 });
+
+test('sendItemToKindle and removeItemFromKindle hit the device routes', async () => {
+  const { sendItemToKindle, removeItemFromKindle } = await import('../src/api/library.js');
+  const seen = [];
+  const fakeFetch = async (url, init = {}) => {
+    seen.push([init.method || 'GET', String(url)]);
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  await sendItemToKindle('lib_local', 'b1', { fetch: fakeFetch });
+  await removeItemFromKindle('lib_k', 'k1', { fetch: fakeFetch });
+  assert.deepEqual(seen.map(([method, url]) => [method, url.replace(/^https?:\/\/[^/]+/, '')]), [
+    ['POST', '/api/v1/libraries/lib_local/items/b1/send'],
+    ['DELETE', '/api/v1/libraries/lib_k/items/k1/device'],
+  ]);
+});

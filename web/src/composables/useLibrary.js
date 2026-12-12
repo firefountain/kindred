@@ -22,6 +22,11 @@ export function useLibrary(options = {}) {
   const goodreadsImporting = ref(false);
   const scanMessage = ref('');
   const enrichmentJob = ref(null);
+  // The Kindle view: what was on the device at the last scan. Kept separate
+  // from the shelf (the local library on screen) so the two never mix.
+  const kindleLibrary = ref(null);
+  const kindleItems = ref([]);
+  const shelves = computed(() => libraries.value.filter(library => library.kind === 'local'));
 
   const enriching = computed(() =>
     enrichmentJob.value && ['queued', 'running'].includes(enrichmentJob.value.status));
@@ -52,14 +57,49 @@ export function useLibrary(options = {}) {
     try {
       const payload = await api.listLibraries();
       libraries.value = payload.libraries || [];
-      const local = libraries.value.find(library => library.kind === 'local');
-      activeLibraryId.value = local?.id || payload.activeLibraryId || libraries.value[0]?.id || '';
+      activeLibraryId.value = shelves.value[0]?.id || '';
     } catch (error) {
       loadError.value = `Could not load libraries: ${error.message}`;
       scanMessage.value = loadError.value;
       return;
     }
-    if (activeLibraryId.value) await open(activeLibraryId.value, false);
+    await Promise.all([
+      activeLibraryId.value ? open(activeLibraryId.value, false) : null,
+      loadKindle(),
+    ]);
+  }
+
+  // Most recently scanned device library, if the Kindle was ever scanned.
+  function latestKindleLibrary() {
+    return libraries.value
+      .filter(library => library.kind && library.kind !== 'local')
+      .sort((a, b) => String(b.lastScannedAt || b.updatedAt || '').localeCompare(String(a.lastScannedAt || a.updatedAt || '')))[0] || null;
+  }
+
+  async function loadKindle() {
+    const latest = latestKindleLibrary();
+    if (!latest) { kindleLibrary.value = null; kindleItems.value = []; return; }
+    try {
+      const payload = await api.openLibrary(latest.id, { persist: false });
+      kindleLibrary.value = payload.library;
+      kindleItems.value = payload.items || [];
+    } catch (error) {
+      scanMessage.value = error.message;
+    }
+  }
+
+  // Apply a Kindle library payload returned by send/remove/scan.
+  function applyKindlePayload(payload) {
+    if (!payload?.library) return;
+    kindleLibrary.value = payload.library;
+    kindleItems.value = payload.items || [];
+  }
+
+  function replaceKindleItem(item) {
+    const next = clone(item);
+    const index = kindleItems.value.findIndex(entry => entry.id === next.id);
+    if (index >= 0) kindleItems.value[index] = next;
+    return next;
   }
 
   async function refreshLibraryList() {
@@ -96,15 +136,12 @@ export function useLibrary(options = {}) {
     scanMessage.value = 'Opening Kindle over MTP…';
     try {
       const payload = await api.scanKindle();
-      // The Kindle is a sync target now: keep the local shelf on screen and
-      // just record the device state from the scan.
-      openSequence += 1;
-      loading.value = false;
-      await refreshLibraryList();
-      const local = libraries.value.find(library => library.kind === 'local');
-      if (local) await open(local.id, false);
+      // The scan fills the Kindle view; the shelf on screen is left alone.
+      kindleLibrary.value = payload.library;
+      kindleItems.value = payload.items || [];
       device.value = payload.device || { connected: true };
-      scanMessage.value = '';
+      await refreshLibraryList().catch(() => {});
+      scanMessage.value = `Kindle scanned: ${kindleItems.value.length} item${kindleItems.value.length === 1 ? '' : 's'} on the device.`;
     } catch (error) {
       scanMessage.value = error.message;
     } finally {
@@ -133,12 +170,14 @@ export function useLibrary(options = {}) {
     }
   }
 
+  // Writes the Kindle view's edited metadata into metadata.calibre on the device.
   async function syncToKindle(confirmChange) {
-    if (!activeLibraryId.value || syncing.value) return;
+    const kindleId = kindleLibrary.value?.id;
+    if (!kindleId || syncing.value) return;
     syncing.value = true;
     scanMessage.value = 'Preparing Calibre catalogue sync preview…';
     try {
-      const previewPayload = await api.syncPreview(activeLibraryId.value);
+      const previewPayload = await api.syncPreview(kindleId);
       const preview = previewPayload.preview;
       if (!preview.changedEntries) {
         scanMessage.value = `Nothing to sync. ${preview.skippedEntries || 0} unmatched Calibre entries.`;
@@ -147,7 +186,7 @@ export function useLibrary(options = {}) {
       const approved = confirmChange(preview);
       if (!approved) { scanMessage.value = 'Kindle metadata sync cancelled.'; return; }
       scanMessage.value = 'Writing and verifying metadata.calibre on Kindle…';
-      const payload = await api.syncToKindle(activeLibraryId.value);
+      const payload = await api.syncToKindle(kindleId);
       if (!payload.result.verified) throw new Error('The Kindle did not verify the written catalogue.');
       scanMessage.value = `Verified ${payload.result.changedEntries} Calibre catalogue changes on Kindle. Kindle display metadata is unchanged.`;
       await refreshLibraryList().catch(() => {});
@@ -196,10 +235,10 @@ export function useLibrary(options = {}) {
   if (getCurrentInstance()) onUnmounted(() => { unmounted = true; stopPolling(); });
 
   return {
-    libraries, activeLibraryId, activeLibrary, items, device,
+    libraries, shelves, activeLibraryId, activeLibrary, items, device, kindleLibrary, kindleItems,
     loading, scanning, loadError, syncing, goodreadsImporting, scanMessage, enrichmentJob, enriching,
-    clone, applyLibraryPayload, replaceItem,
-    loadLibraries, refreshLibraryList, open, scan,
+    clone, applyLibraryPayload, applyKindlePayload, replaceItem, replaceKindleItem,
+    loadLibraries, refreshLibraryList, open, scan, loadKindle,
     importGoodreads, syncToKindle, enrichMissing,
   };
 }

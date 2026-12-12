@@ -19,6 +19,16 @@ export function scanKindle(options = {}) {
   return apiRequest('/api/v1/devices/kindle/scan', { method: 'POST', signal: options.signal, fetch: options.fetch });
 }
 
+// Move out: copy a shelf book onto the Kindle. Returns { result, item, kindle, warning }.
+export function sendItemToKindle(libraryId, itemId, options = {}) {
+  return apiRequest(`/api/v1/libraries/${libraryId}/items/${itemId}/send`, { method: 'POST', signal: options.signal, fetch: options.fetch });
+}
+
+// Delete a book file from the Kindle. Returns { result, kindle }.
+export function removeItemFromKindle(libraryId, itemId, options = {}) {
+  return apiRequest(`/api/v1/libraries/${libraryId}/items/${itemId}/device`, { method: 'DELETE', signal: options.signal, fetch: options.fetch });
+}
+
 export function saveItem(libraryId, itemId, item, { sync = true, ...options } = {}) {
   return apiRequest(`/api/v1/libraries/${libraryId}/items/${itemId}?sync=${sync}`, {
     method: 'PUT', body: item, signal: options.signal, fetch: options.fetch,

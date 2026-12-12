@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import AdmZip from 'adm-zip';
 import { XMLParser } from 'fast-xml-parser';
-import { scanKindleMtp, syncCalibreMetadataToKindle, uploadBookToKindle, safeUploadFilename } from './kindleMtp.js';
+import { scanKindleMtp, syncCalibreMetadataToKindle, uploadBookToKindle, deleteBookFromKindle, safeUploadFilename } from './kindleMtp.js';
 import { createLibraryStore, isSafeId } from './libraryStore.js';
 import { createSecurityMiddleware, securityConfig } from './security.js';
 import { createMetadataRouter } from './metadataApi.js';
@@ -77,7 +77,7 @@ const ENRICHED_FIELDS = ['authors', 'isbn', 'publisher', 'language', 'descriptio
 
 export function createApp(options = {}) {
   const DATA_DIR = options.dataDir ? path.resolve(options.dataDir) : defaultDataDir();
-  const kindle = { scanKindleMtp, syncCalibreMetadataToKindle, uploadBookToKindle, ...(options.kindle || {}) };
+  const kindle = { scanKindleMtp, syncCalibreMetadataToKindle, uploadBookToKindle, deleteBookFromKindle, ...(options.kindle || {}) };
   const enrichment = { enrichLibraryItem, searchMetadataForItem, ...(options.enrichment || {}) };
   const security = options.security || securityConfig(options.env || process.env);
   const app = express();
@@ -684,10 +684,13 @@ export function createApp(options = {}) {
     const added = [];
     const errors = [];
     for (const book of discovered.books) {
-      const bytes = book.load ? book.load() : book.buffer;
-      const md5 = crypto.createHash('md5').update(bytes).digest('hex');
       try {
-        const result = await local.addBook({ buffer: bytes, md5, fileName: book.fileName });
+        // The shelf stores EPUB only (it is the canonical editable format).
+        if (path.extname(book.fileName).toLowerCase() !== '.epub') throw new Error('Only EPUB books can be added to the shelf');
+        // Loading inside the try keeps one unreadable archive entry from failing the whole batch.
+        const bytes = book.load ? book.load() : book.buffer;
+        const md5 = crypto.createHash('md5').update(bytes).digest('hex');
+        const result = await local.addBook({ buffer: bytes, md5, fileName: book.fileName, source: 'upload' });
         added.push(result.item);
       } catch (error) {
         errors.push({ fileName: book.fileName, archiveName: book.archiveName, error: error.message });
@@ -696,6 +699,80 @@ export function createApp(options = {}) {
     if (errors.length && !added.length) return res.status(422).json({ error: `None of the books could be added: ${errors[0].error}`, errors });
     return res.status(201).json({ added, errors, library: libraryPayload(store.get(library.id), false) });
   }));
+
+  // Re-scans the Kindle so the Kindle view reflects a send or a removal.
+  // Runs inside the caller's MTP lock slot; failure is reported, not thrown.
+  async function rescanKindle() {
+    try {
+      const result = await kindle.scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } });
+      return { library: store.saveScan(result), error: '' };
+    } catch (error) {
+      return { library: null, error: error.message };
+    }
+  }
+
+  // Move out: copy a shelf book onto the Kindle. The shelf keeps its copy.
+  app.post('/api/v1/libraries/:libraryId/items/:itemId/send', async (req, res) => {
+    const library = store.get(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    if (library.kind !== 'local') return res.status(400).json({ error: 'Only shelf books can be sent to the Kindle' });
+    if (library.id !== local.shelfId) return res.status(400).json({ error: 'Book files are only kept for the main shelf' });
+    const found = local.readBookFile(req.params.itemId);
+    if (!found) return res.status(404).json({ error: 'The book file is missing from the shelf' });
+    let prepared;
+    try {
+      prepared = prepareReviewedBook({ buffer: found.buffer, fileName: found.item.fileName || `${found.item.id}.epub`, extension: '.epub' }, found.item);
+    } catch (error) {
+      prepared = { fileName: found.item.fileName || `${found.item.id}.epub`, uploadBuffer: found.buffer, writeback: { attempted: true, verified: false, reason: error.message } };
+    }
+    try {
+      const { result, rescan } = await withMtpLock(async () => {
+        const uploaded = await kindle.uploadBookToKindle({ filename: prepared.fileName, bytes: new Uint8Array(prepared.uploadBuffer) });
+        return { result: uploaded, rescan: await rescanKindle() };
+      });
+      const item = store.updateItem(library.id, found.item.id, {
+        sync: { status: 'sent', at: new Date().toISOString(), verified: Boolean(result.verified), filename: result.filename },
+      });
+      return res.json({
+        result,
+        item,
+        kindle: rescan.library ? libraryPayload(rescan.library, true) : null,
+        warning: rescan.error ? `Sent, but the Kindle list could not be refreshed: ${rescan.error}` : '',
+      });
+    } catch (error) {
+      return res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Remove a book file from the Kindle. The shelf (if it has the book) is untouched.
+  app.delete('/api/v1/libraries/:libraryId/items/:itemId/device', async (req, res) => {
+    const library = store.get(req.params.libraryId);
+    if (!library) return res.status(404).json({ error: 'Library not found' });
+    if (library.kind === 'local') return res.status(400).json({ error: 'Shelf books are not on the Kindle; open the Kindle view to remove a book from the device' });
+    const item = (library.items || []).find(value => value.id === req.params.itemId);
+    if (!item) return res.status(404).json({ error: 'Library item not found' });
+    try {
+      const result = await withMtpLock(() => kindle.deleteBookFromKindle({
+        handle: item.mtpHandle, fileName: item.fileName, relativePath: item.relativePath,
+      }));
+      const current = store.get(library.id);
+      const updated = store.updateLibrary(library.id, { items: (current?.items || []).filter(value => value.id !== item.id) });
+      // Clear the "On Kindle" mark on the shelf copy sent under this file name.
+      for (const shelfItem of local.items()) {
+        if (shelfItem.sync?.status === 'sent' && String(shelfItem.sync.filename || '').toLowerCase() === String(item.fileName || '').toLowerCase()) {
+          store.updateItem(local.shelfId, shelfItem.id, { sync: { status: 'local' } });
+        }
+      }
+      return res.json({ result, kindle: libraryPayload(updated || store.get(library.id), false) });
+    } catch (error) {
+      if (error.code === 'NOT_FOUND') {
+        const current = store.get(library.id);
+        const updated = store.updateLibrary(library.id, { items: (current?.items || []).filter(value => value.id !== item.id) });
+        return res.status(404).json({ error: error.message, kindle: libraryPayload(updated, false) });
+      }
+      return res.status(500).json({ error: error.message });
+    }
+  });
 
   app.post('/api/v1/devices/kindle/scan', async (_req, res) => {
     if (mtpScanPromise) return res.status(409).json({ error: 'A Kindle scan is already running', progress: mtpProgress });

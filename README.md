@@ -31,6 +31,14 @@ The current integration milestone is Metadata API v2, followed by the live metad
 
 See [the next two-day execution plan](docs/plans/KINDRED_NEXT_2_DAYS_PLAN.md).
 
+## Shelf, Store, Kindle
+
+The app has three places:
+
+- **Shelf** — your local books (EPUB), kept under the OS application-data directory. Books come *in* here: add EPUB files or ZIPs of them, or get them from the Store. Each book is enriched with metadata on arrival. Editing a shelf book changes only your local copy.
+- **Store** — discovery only. What you take from it lands on the Shelf.
+- **Kindle** — what is on the device, as of the last scan. Books go *out* here: open a shelf book and use **Send to Kindle** (the shelf keeps its copy, and the Kindle list refreshes). Open a Kindle book and use **Remove from Kindle** to delete the file from the device. Editing a Kindle book and **Sync Calibre catalogue** write to `metadata.calibre` on the device.
+
 ## Repository
 
 ```text
