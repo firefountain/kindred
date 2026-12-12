@@ -122,7 +122,7 @@ test('enrich protects embedded metadata while filling holes', async () => {
         providerId: 'googleBooks',
         confidence: 1,
         metadata: {
-          title: 'Provider title',
+          title: 'Embedded title',
           publisher: 'Crown',
           tags: ['Horror'],
         },

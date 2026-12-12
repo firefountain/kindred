@@ -1,4 +1,4 @@
-import { normalizeMetadata } from '@kindred/metadata-core';
+import { normalizeIsbn, normalizeMetadata } from '@kindred/metadata-core';
 import { defineMetadataPlugin } from '@kindred/plugin-core';
 
 const DEFAULT_BASE_URL = 'https://www.loc.gov';
@@ -19,12 +19,24 @@ function stripMarkup(value = '') {
   return String(value).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-// LoC "number" entries mix ISBNs, LCCNs etc. Pull the first ISBN-shaped value.
-function extractIsbn(numbers) {
-  for (const value of cleanArray(numbers)) {
-    if (!/isbn/i.test(value)) continue;
-    const digits = value.replace(/[^0-9X]/gi, '');
-    if (digits.length === 10 || digits.length === 13) return digits;
+// LoC "number" entries mix ISBNs, LCCNs etc., and ISBN entries often carry a
+// qualifier ("isbn 0306406152 (v. 2)", "9780307351937 (pbk.)"). Take the
+// first checksum-valid ISBN token from an ISBN entry; trailing qualifiers
+// must not be glued onto the digits.
+export function extractIsbn(numbers, isbnNumbers = []) {
+  const entries = [
+    ...cleanArray(isbnNumbers),
+    ...cleanArray(numbers).filter(value => /isbn/i.test(value)),
+  ];
+  for (const value of entries) {
+    const tokens = value
+      .replace(/isbn(?:-1[03])?\s*[:#]?/gi, ' ')
+      .split(/[\s(),;]+/)
+      .filter(Boolean);
+    for (const token of tokens) {
+      const isbn = normalizeIsbn(token);
+      if (isbn && /^[\dXx-]+$/.test(token)) return isbn;
+    }
   }
   return '';
 }
@@ -53,7 +65,7 @@ export function mapLocResult(result = {}) {
     publisher: first(result.publisher),
     language: first(result.language),
     description: stripMarkup(first(result.description) || ''),
-    isbn: extractIsbn(result.number),
+    isbn: extractIsbn(result.number, result.number_isbn),
     tags: [...cleanArray(result.subject), ...cleanArray(result.partof)].slice(0, 20),
     cover: coverUrl ? { url: coverUrl, source: 'libraryOfCongress' } : null,
   });

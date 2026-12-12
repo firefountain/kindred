@@ -93,8 +93,11 @@ export function parseLibgenResults(html, baseUrl = 'https://libgen.li') {
   for (const row of rows) {
     const md5 = row.match(/ads\.php\?md5=([a-f0-9]{32})/i)?.[1]?.toLowerCase();
     if (!md5 || seen.has(md5)) continue;
-    const titleMatch = row.match(/<a\b[^>]*href=["'][^"']*edition\.php\?id=\d+["'][^>]*>([\s\S]*?)<\/a>/i);
-    const title = titleMatch ? stripTags(titleMatch[1]) : '';
+    const edition = row.match(/edition\.php\?id=\d+/i);
+    const anchorOpen = edition ? row.lastIndexOf('<a', edition.index) : -1;
+    const anchorClose = edition ? row.indexOf('>', edition.index) : -1;
+    const anchorEnd = anchorClose >= 0 ? row.indexOf('</a>', anchorClose) : -1;
+    const title = anchorEnd >= 0 ? stripTags(row.slice(anchorClose + 1, anchorEnd)) : '';
     if (!title) continue;
     seen.add(md5);
 

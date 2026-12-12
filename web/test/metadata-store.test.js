@@ -90,3 +90,31 @@ test('store instances do not share state', async () => {
   assert.equal(first.state.result.metadata.title, 'First');
   assert.equal(second.state.result, null);
 });
+
+test('selected cover is carried as coverUrl for persistence', async () => {
+  const store = createMetadataStore({
+    async enrich() {
+      return metadataPayload({ coverCandidates: [{ url: 'a.jpg' }, { url: 'b.jpg' }] });
+    },
+  });
+  await store.enrich({ id: 'book-1', coverUrl: 'old.jpg' });
+  store.selectCover({ url: 'b.jpg', source: 'openLibrary' });
+
+  const updated = store.applyResolvedMetadata({ id: 'book-1', coverUrl: 'old.jpg' });
+  assert.equal(updated.coverUrl, 'b.jpg');
+  assert.equal(updated.metadata.coverUrl, 'b.jpg');
+  assert.equal(updated.selectedCover.url, 'b.jpg');
+});
+
+test('aborted requests are not reported as transport errors', async () => {
+  const store = createMetadataStore({
+    async search() {
+      const error = new Error('The operation was aborted.');
+      error.name = 'AbortError';
+      throw error;
+    },
+  });
+  const result = await store.search({ title: 'X' });
+  assert.equal(result, null);
+  assert.equal(store.state.transportError, null);
+});

@@ -130,3 +130,27 @@ test('enrich returns the best first result', async () => {
 
   assert.equal(result.metadata.publisher, 'Crown');
 });
+
+test('prefers the queried ISBN when the document lists it', () => {
+  const doc = { ...DOCUMENT, isbn: ['9780307351937', '0307346609', '9780307346605'] };
+  assert.equal(mapOpenLibraryDocument(doc, { queryIsbn: '0-307-34660-9' }).metadata.isbn, '0307346609');
+  assert.equal(mapOpenLibraryDocument(doc, { queryIsbn: '9780307346605' }).metadata.isbn, '9780307346605');
+  assert.equal(mapOpenLibraryDocument(doc).metadata.isbn, '9780307351937');
+  // Invalid ISBNs in the list are skipped.
+  assert.equal(mapOpenLibraryDocument({ ...DOCUMENT, isbn: ['9780000000000', '0307346609'] }).metadata.isbn, '0307346609');
+});
+
+test('search passes the queried ISBN through to mapping', async () => {
+  const plugin = createOpenLibraryPlugin({
+    fetch: async () => ({ ok: true, json: async () => ({ docs: [{ ...DOCUMENT, isbn: ['9780307351937', '0307346609'] }] }) }),
+  });
+  const [result] = await plugin.search({ isbn: '0307346609' });
+  assert.equal(result.metadata.isbn, '0307346609');
+});
+
+test('maps MARC language codes to ISO 639-1', () => {
+  assert.equal(mapOpenLibraryDocument(DOCUMENT).metadata.language, 'en');
+  for (const [marc, iso] of [['fre', 'fr'], ['fra', 'fr'], ['ger', 'de'], ['spa', 'es'], ['por', 'pt'], ['ita', 'it'], ['jpn', 'ja'], ['chi', 'zh'], ['rus', 'ru'], ['dut', 'nl']]) {
+    assert.equal(mapOpenLibraryDocument({ ...DOCUMENT, language: [marc] }).metadata.language, iso);
+  }
+});

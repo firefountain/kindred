@@ -11,6 +11,7 @@ const props = defineProps({
   saving: { type: Boolean, default: false },
   metadataLoading: { type: Boolean, default: false },
   inspectorOpen: { type: Boolean, default: false },
+  libraryId: { type: String, default: '' },
 });
 const emit = defineEmits(['close', 'save', 'refresh-metadata', 'open-inspector', 'close-inspector', 'apply-inspector']);
 
@@ -75,11 +76,11 @@ function sourceLabel(field) {
             </div></label>
           </div>
         </div>
-        <MetadataInspector v-if="inspectorOpen" :book="item" @apply="payload => emit('apply-inspector', payload)" @close="emit('close-inspector')" />
+        <MetadataInspector v-if="inspectorOpen" :book="item" :library-id="libraryId" @apply="payload => emit('apply-inspector', payload)" @close="emit('close-inspector')" />
       </div>
       <footer class="drawer-footer">
         <button class="secondary" type="button" @click="emit('close')">Cancel</button>
-        <button class="primary" type="button" @click="emit('save')"><Check :size="17" /> {{ saving ? 'Saving…' : 'Save changes' }}</button>
+        <button class="primary" type="button" :disabled="saving" @click="emit('save')"><Check :size="17" /> {{ saving ? 'Saving…' : 'Save changes' }}</button>
       </footer>
     </section>
   </div>

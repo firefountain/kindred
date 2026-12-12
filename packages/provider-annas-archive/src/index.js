@@ -101,13 +101,14 @@ export function createAnnasProvider(options = {}) {
       headers: { Referer: `${base}/` },
     });
 
+    const challenged = response => response.status === 403 || (response.status === 200 && response.text.length < 2000 && /DDoS-Guard|Checking your browser/i.test(response.text));
     let response = await run();
-    if (response.status === 403 || /DDoS-Guard/i.test(response.text)) {
+    if (challenged(response)) {
       resetLogin();
       await login().catch(() => false);
       response = await run();
     }
-    if (response.status !== 200 || /DDoS-Guard/i.test(response.text)) {
+    if (challenged(response) || response.status !== 200) {
       throw new HttpError('Anna\'s Archive search is challenge-gated', 'challenge', response.status);
     }
     return parseAnnasResults(response.text, base).filter(result => result.format === 'epub');

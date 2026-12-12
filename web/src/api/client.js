@@ -9,6 +9,10 @@ export class ApiError extends Error {
   }
 }
 
+export function isAbortError(error) {
+  return Boolean(error) && (error.name === 'AbortError' || error.aborted === true || error.cause?.name === 'AbortError');
+}
+
 function apiBaseUrl() {
   return String(import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '');
 }
@@ -79,6 +83,9 @@ export async function apiRequest(path, options = {}) {
     return payload;
   } catch (error) {
     if (error instanceof ApiError) throw error;
+    // Keep abort identity intact so callers can tell a cancelled request
+    // (superseded or closed) apart from a real network failure.
+    if (isAbortError(error)) throw error;
 
     throw new ApiError(error.message || 'Unable to reach the Kindred API.', {
       code: 'NETWORK_ERROR',

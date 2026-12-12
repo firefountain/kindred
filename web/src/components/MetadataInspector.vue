@@ -4,11 +4,17 @@ import { AlertTriangle, Check, RefreshCw, ShieldCheck, X } from 'lucide-vue-next
 import { metadataStore } from '../stores/metadata.js';
 import { persistMetadata } from '../api/metadata.js';
 
-const props = defineProps({ book: { type: Object, required: true } });
+const props = defineProps({
+  book: { type: Object, required: true },
+  // Library the book belongs to; without it the server falls back to its own
+  // active library, which may not be the one being edited.
+  libraryId: { type: String, default: '' },
+});
 const emit = defineEmits(['apply', 'close']);
 const state = metadataStore.state;
 const saving = ref(false);
 const saveError = ref('');
+const inspectError = ref('');
 
 const fieldNames = [
   'title', 'subtitle', 'authors', 'series', 'seriesIndex', 'isbn',
@@ -49,7 +55,12 @@ function label(value = '') {
 
 async function inspect() {
   saveError.value = '';
-  await metadataStore.enrich(props.book, { baseSource: 'manual', baseConfidence: 1 });
+  inspectError.value = '';
+  try {
+    await metadataStore.enrich(props.book, { baseSource: 'manual', baseConfidence: 1 });
+  } catch (error) {
+    inspectError.value = error?.message || 'Metadata providers could not be reached.';
+  }
 }
 
 async function apply() {
@@ -58,8 +69,11 @@ async function apply() {
 
   try {
     const proposed = metadataStore.applyResolvedMetadata(props.book);
-    const persisted = await persistMetadata(proposed, state.result);
-    emit('apply', persisted.item || proposed);
+    const persisted = await persistMetadata(proposed, state.result, { libraryId: props.libraryId || undefined });
+    const item = persisted?.item || proposed;
+    // Carry the chosen cover explicitly so the parent can update coverUrl even
+    // if the persisted item predates it.
+    emit('apply', { item, coverUrl: item.coverUrl || proposed.coverUrl || '' });
   } catch (error) {
     saveError.value = error.message;
   } finally {
@@ -93,8 +107,11 @@ onMounted(inspect);
         <ShieldCheck :size="40" />
         <h3>Comparing metadata providers</h3>
         <p>Kindred is collecting candidates and resolving each field.</p>
-        <RefreshCw :size="22" class="spin" />
-        <p v-if="state.transportError" class="error">{{ state.transportError.message }}</p>
+        <RefreshCw v-if="state.enriching" :size="22" class="spin" />
+        <template v-else>
+          <p class="error">{{ inspectError || state.transportError?.message || 'No metadata result was returned.' }}</p>
+          <button class="secondary-action" type="button" @click="inspect"><RefreshCw :size="15" /> Retry</button>
+        </template>
       </div>
 
       <template v-else>

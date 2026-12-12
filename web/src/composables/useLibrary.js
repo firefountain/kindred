@@ -1,5 +1,5 @@
-import { computed, onUnmounted, ref, toRaw } from 'vue';
-import * as api from '../api/library.js';
+import { computed, getCurrentInstance, onUnmounted, ref, toRaw } from 'vue';
+import * as libraryApi from '../api/library.js';
 
 function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(toRaw(value)));
@@ -7,13 +7,17 @@ function clone(value) {
 
 // Shared library/device state plus every v1 API action. One instance is created
 // per mounted component tree; App owns it and passes slices to children.
-export function useLibrary() {
+// `options.api` lets tests inject a fake API module.
+export function useLibrary(options = {}) {
+  const api = options.api || libraryApi;
   const libraries = ref([]);
   const activeLibraryId = ref('');
   const activeLibrary = ref(null);
   const items = ref([]);
   const device = ref({ connected: false });
-  const loading = ref(false);
+  const loading = ref(false); // opening a library
+  const scanning = ref(false); // scanning the Kindle over MTP
+  const loadError = ref('');
   const syncing = ref(false);
   const goodreadsImporting = ref(false);
   const scanMessage = ref('');
@@ -24,6 +28,10 @@ export function useLibrary() {
 
   let pollTimer = null;
   let unmounted = false;
+  // Monotonic counter: only the most recent open()/scan() may apply items, so
+  // a slow response for a library the user already left cannot clobber the
+  // one they switched to.
+  let openSequence = 0;
 
   function applyLibraryPayload(payload) {
     activeLibrary.value = payload.library;
@@ -40,9 +48,16 @@ export function useLibrary() {
   }
 
   async function loadLibraries() {
-    const payload = await api.listLibraries();
-    libraries.value = payload.libraries || [];
-    activeLibraryId.value = payload.activeLibraryId || libraries.value[0]?.id || '';
+    loadError.value = '';
+    try {
+      const payload = await api.listLibraries();
+      libraries.value = payload.libraries || [];
+      activeLibraryId.value = payload.activeLibraryId || libraries.value[0]?.id || '';
+    } catch (error) {
+      loadError.value = `Could not load libraries: ${error.message}`;
+      scanMessage.value = loadError.value;
+      return;
+    }
     if (activeLibraryId.value) await open(activeLibraryId.value, false);
   }
 
@@ -53,26 +68,37 @@ export function useLibrary() {
 
   async function open(id, persist = true) {
     if (!id) return;
+    const request = ++openSequence;
     loading.value = true;
     try {
       const payload = await api.openLibrary(id, { persist });
+      if (request !== openSequence) return null;
       activeLibraryId.value = id;
       activeLibrary.value = payload.library;
       items.value = payload.items || [];
       device.value = payload.device || { connected: false };
       return payload;
     } catch (error) {
-      scanMessage.value = error.message;
+      if (request === openSequence) {
+        scanMessage.value = error.message;
+        // Keep the picker in step with the library whose items are shown.
+        if (activeLibrary.value?.id) activeLibraryId.value = activeLibrary.value.id;
+      }
     } finally {
-      loading.value = false;
+      if (request === openSequence) loading.value = false;
     }
   }
 
   async function scan() {
-    loading.value = true;
+    if (scanning.value) return;
+    scanning.value = true;
     scanMessage.value = 'Opening Kindle over MTP…';
     try {
       const payload = await api.scanKindle();
+      // The scanned Kindle library becomes active and supersedes any open()
+      // still in flight.
+      openSequence += 1;
+      loading.value = false;
       applyLibraryPayload(payload);
       device.value = payload.device || { connected: true };
       await refreshLibraryList();
@@ -80,19 +106,24 @@ export function useLibrary() {
     } catch (error) {
       scanMessage.value = error.message;
     } finally {
-      loading.value = false;
+      scanning.value = false;
     }
   }
 
   async function importGoodreads(csv) {
     goodreadsImporting.value = true;
     scanMessage.value = 'Importing Goodreads shelves and reading data…';
+    const libraryId = activeLibraryId.value;
     try {
-      const payload = await api.importGoodreads(activeLibraryId.value, csv);
-      items.value = payload.library.items || [];
-      activeLibrary.value = payload.library.library;
+      const payload = await api.importGoodreads(libraryId, csv);
+      // Don't overwrite another library's items if the user switched meanwhile.
+      if (activeLibraryId.value === libraryId) {
+        items.value = payload.library.items || [];
+        activeLibrary.value = payload.library.library;
+      }
       const { matched, unmatched } = payload.summary;
       scanMessage.value = `Goodreads imported: ${matched} matched, ${unmatched} unmatched.`;
+      await refreshLibraryList().catch(() => {});
     } catch (error) {
       scanMessage.value = error.message;
     } finally {
@@ -117,7 +148,7 @@ export function useLibrary() {
       const payload = await api.syncToKindle(activeLibraryId.value);
       if (!payload.result.verified) throw new Error('The Kindle did not verify the written catalogue.');
       scanMessage.value = `Verified ${payload.result.changedEntries} Calibre catalogue changes on Kindle. Kindle display metadata is unchanged.`;
-      await refreshLibraryList();
+      await refreshLibraryList().catch(() => {});
     } catch (error) {
       scanMessage.value = error.message;
     } finally {
@@ -141,8 +172,10 @@ export function useLibrary() {
       }
       await open(activeLibraryId.value, false);
     } catch (error) {
-      // Stop the loop on failure instead of recursing forever.
+      // Stop the loop on failure instead of recursing forever, and mark the
+      // job failed so the UI does not show it as running indefinitely.
       stopPolling();
+      enrichmentJob.value = { ...(enrichmentJob.value || { id }), status: 'failed', error: error.message };
       scanMessage.value = error.message;
     }
   }
@@ -158,11 +191,11 @@ export function useLibrary() {
     }
   }
 
-  onUnmounted(() => { unmounted = true; stopPolling(); });
+  if (getCurrentInstance()) onUnmounted(() => { unmounted = true; stopPolling(); });
 
   return {
     libraries, activeLibraryId, activeLibrary, items, device,
-    loading, syncing, goodreadsImporting, scanMessage, enrichmentJob, enriching,
+    loading, scanning, loadError, syncing, goodreadsImporting, scanMessage, enrichmentJob, enriching,
     clone, applyLibraryPayload, replaceItem,
     loadLibraries, refreshLibraryList, open, scan,
     importGoodreads, syncToKindle, enrichMissing,

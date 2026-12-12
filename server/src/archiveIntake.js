@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import AdmZip from 'adm-zip';
 
 // Multer may buffer an upload in memory (file.buffer) or stream it to a temp
@@ -80,6 +81,41 @@ function directUpload(file) {
   };
 }
 
+const ZIP_STORED = 0;
+const ZIP_DEFLATED = 8;
+
+// Inflate one entry without trusting adm-zip's getData(): the output is capped
+// at the size the central directory declared, so a lying header cannot expand
+// into gigabytes, and the CRC is checked against the declared value.
+function safeEntryData(entry, archivePath, declaredSize) {
+  const header = entry.header || {};
+  if (header.encrypted) throw new Error(`${archivePath} is encrypted.`);
+  const raw = entry.getCompressedData();
+  let data;
+  if (header.method === ZIP_STORED) {
+    data = raw;
+  } else if (header.method === ZIP_DEFLATED) {
+    try {
+      // maxOutputLength must be >= 1; a zero-length entry inflates to nothing.
+      data = zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, declaredSize) });
+    } catch (error) {
+      if (error?.code === 'ERR_BUFFER_TOO_LARGE' || error instanceof RangeError) {
+        throw new Error(`${archivePath} inflates beyond its declared size.`);
+      }
+      throw new Error(`${archivePath} could not be decompressed: ${error.message}`);
+    }
+  } else {
+    throw new Error(`${archivePath} uses an unsupported compression method (${header.method}).`);
+  }
+  if (data.byteLength !== declaredSize) {
+    throw new Error(`${archivePath} does not match its declared size.`);
+  }
+  if (typeof zlib.crc32 === 'function' && typeof header.crc === 'number' && (zlib.crc32(data) >>> 0) !== (header.crc >>> 0)) {
+    throw new Error(`${archivePath} failed its CRC check.`);
+  }
+  return Buffer.from(data);
+}
+
 function zipUploads(file, limits, summary) {
   let zip;
   try {
@@ -118,14 +154,24 @@ function zipUploads(file, limits, summary) {
     if (declaredSize > limits.maxBookBytes) {
       throw new Error(`${archivePath} exceeds the per-book size limit.`);
     }
+    // A zero declared size with real compressed bytes (or the reverse) is a
+    // header that lies about its contents; refuse it rather than inflate it.
+    if ((declaredSize === 0) !== (compressedSize === 0)) {
+      throw new Error(`${archivePath} has inconsistent size headers.`);
+    }
     if (
       compressedSize > 0 &&
       declaredSize / compressedSize > limits.maxCompressionRatio
     ) {
       throw new Error(`${archivePath} has a suspicious compression ratio.`);
     }
+    // Enforce the total budget as we go, before inflating anything.
+    summary.expandedBytes += declaredSize;
+    if (summary.expandedBytes > limits.maxTotalBytes) {
+      throw new Error('Expanded books exceed the total uncompressed size limit.');
+    }
 
-    const buffer = entry.getData();
+    const buffer = safeEntryData(entry, archivePath, declaredSize);
     if (buffer.byteLength > limits.maxBookBytes) {
       throw new Error(`${archivePath} exceeds the per-book size limit.`);
     }
@@ -141,7 +187,7 @@ function zipUploads(file, limits, summary) {
       sha256: sha256(buffer),
       // Decompress lazily from the in-memory archive at upload time so only one
       // extracted book is held at once, not the whole expanded archive.
-      load: () => entry.getData(),
+      load: () => safeEntryData(entry, archivePath, declaredSize),
     });
   }
 
@@ -159,6 +205,9 @@ export function expandBookUploads(files = [], options = {}) {
     nestedArchives: 0,
     totalBytes: 0,
   };
+  // Running total of every inflated archive entry (including later duplicates),
+  // checked before each entry is decompressed.
+  Object.defineProperty(summary, 'expandedBytes', { value: 0, writable: true, enumerable: false });
 
   const expanded = [];
   for (const file of files) {

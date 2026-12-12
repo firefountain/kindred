@@ -201,3 +201,49 @@ test('returns a complete decision trace', () => {
     ['title', 'publisher', 'authors'],
   );
 });
+
+test('matchScore treats ISBN-10 and ISBN-13 of the same book as a match', () => {
+  assert.equal(matchScore({ isbn: '0306406152', title: 'X' }, { metadata: { isbn: '9780306406157', title: 'X' } }), 1);
+  assert.equal(matchScore({ isbn: '9780306406157' }, { metadata: { isbn: '0-306-40615-2' } }), 1);
+});
+
+test('resolveMetadata does not report ISBN-10 vs ISBN-13 of one book as a conflict', () => {
+  const result = resolveMetadata([
+    { providerId: 'openLibrary', confidence: 0.9, metadata: { title: 'X', isbn: '0306406152' } },
+    { providerId: 'googleBooks', confidence: 0.8, metadata: { title: 'X', isbn: '9780306406157' } },
+  ]);
+  assert.deepEqual(result.conflicts, []);
+
+  const real = resolveMetadata([
+    { providerId: 'openLibrary', confidence: 0.9, metadata: { title: 'X', isbn: '0306406152' } },
+    { providerId: 'googleBooks', confidence: 0.8, metadata: { title: 'X', isbn: '9780307351937' } },
+  ]);
+  assert.ok(real.conflicts.some(conflict => conflict.field === 'isbn'));
+});
+
+test('selectBestPerProvider drops a provider whose only hit is a different book', () => {
+  const records = [
+    { providerId: 'crossref', confidence: 0.8, metadata: { title: 'Desert ecology of arid dunes', authors: ['Smith'], description: 'unrelated', isbn: '9780306406157' } },
+    { providerId: 'openLibrary', confidence: 0.8, metadata: { title: 'Dune', authors: ['Frank Herbert'] } },
+  ];
+  const anchor = { title: 'Dune', authors: ['Frank Herbert'] };
+  const best = selectBestPerProvider(records, anchor);
+  assert.deepEqual(best.map(record => record.providerId), ['openLibrary']);
+
+  const result = resolveMetadata([
+    { source: 'embedded', confidence: 0.9, metadata: anchor },
+    ...best,
+  ]);
+  assert.equal(result.metadata.description, '');
+  assert.equal(result.metadata.isbn, '');
+});
+
+test('selectBestPerProvider keeps subtitle variants and identity-less queries', () => {
+  const records = [
+    { providerId: 'googleBooks', confidence: 0.8, metadata: { title: 'World War Z: An Oral History of the Zombie War', authors: ['Max Brooks'] } },
+  ];
+  assert.equal(selectBestPerProvider(records, { title: 'World War Z', authors: ['Max Brooks'] }).length, 1);
+  assert.equal(selectBestPerProvider([
+    { providerId: 'crossref', metadata: { title: 'Anything' } },
+  ], {}).length, 1);
+});

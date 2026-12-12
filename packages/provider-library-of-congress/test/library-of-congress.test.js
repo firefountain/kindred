@@ -48,3 +48,13 @@ test('search filters titleless results and exposes plugin identity', async () =>
   assert.equal(plugin.id, 'libraryOfCongress');
   assert.equal(plugin.priority, 600);
 });
+
+test('extractIsbn takes the leading ISBN token and ignores qualifiers', async () => {
+  const { extractIsbn } = await import('../src/index.js');
+  assert.equal(extractIsbn(['isbn 0306406152 (v. 2)']), '0306406152');
+  assert.equal(extractIsbn(['ISBN: 978-0-306-40615-7 (pbk.)']), '9780306406157');
+  assert.equal(extractIsbn(['lccn 2006012345', 'isbn 0306406153 (bad check)', 'isbn 9780307351937']), '9780307351937');
+  assert.equal(extractIsbn([], ['0306406152 (v. 2)']), '0306406152');
+  assert.equal(extractIsbn(['lccn 0306406152']), '');
+  assert.equal(mapLocResult({ ...RESULT, number: ['isbn 0306406152 (v. 2)'] }).metadata.isbn, '0306406152');
+});

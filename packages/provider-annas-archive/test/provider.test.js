@@ -207,3 +207,19 @@ test('download falls back to the slow page when fast is unauthorized', async () 
   const result = await provider.download(md5);
   assert.equal(result.via, 'slow');
 });
+
+test('follows a POST 302 as GET without its body', async () => {
+  const dir = tempDir();
+  const seen = [];
+  const fetchImpl = providerFetch({
+    'GET aa.test/': () => response(200, '<title>Anna’s Archive</title>'),
+    'POST aa.test/account/': () => response(302, '', { location: '/account/' }),
+    'GET aa.test/account/': (url, init) => { seen.push({ method: init.method, body: init.body }); return response(200, 'ok'); },
+  });
+  const provider = makeProvider({ dir, fetchImpl });
+  fs.mkdirSync(dir, { recursive: true });
+  await provider.login();
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].method, 'GET');
+  assert.equal(seen[0].body, undefined);
+});

@@ -1,4 +1,4 @@
-import { normalizeMetadata } from '@kindred/metadata-core';
+import { normalizeIsbn, normalizeMetadata, toIsbn13 } from '@kindred/metadata-core';
 import { defineMetadataPlugin } from '@kindred/plugin-core';
 
 const DEFAULT_BASE_URL = 'https://openlibrary.org';
@@ -31,6 +31,42 @@ function cleanArray(value) {
   )];
 }
 
+// Open Library reports MARC 21 language codes (ISO 639-2/B); Kindred uses
+// ISO 639-1 where one exists.
+const MARC_LANGUAGES = {
+  eng: 'en', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', spa: 'es', por: 'pt',
+  ita: 'it', jpn: 'ja', chi: 'zh', zho: 'zh', rus: 'ru', dut: 'nl', nld: 'nl',
+  swe: 'sv', nor: 'no', nob: 'nb', nno: 'nn', dan: 'da', fin: 'fi', ice: 'is',
+  isl: 'is', pol: 'pl', cze: 'cs', ces: 'cs', slo: 'sk', slk: 'sk', hun: 'hu',
+  rum: 'ro', ron: 'ro', gre: 'el', ell: 'el', tur: 'tr', ara: 'ar', heb: 'he',
+  per: 'fa', fas: 'fa', hin: 'hi', kor: 'ko', vie: 'vi', tha: 'th', ind: 'id',
+  may: 'ms', msa: 'ms', ukr: 'uk', bul: 'bg', hrv: 'hr', srp: 'sr', slv: 'sl',
+  cat: 'ca', glg: 'gl', baq: 'eu', eus: 'eu', wel: 'cy', cym: 'cy', gle: 'ga',
+  lat: 'la', est: 'et', lav: 'lv', lit: 'lt', afr: 'af', ben: 'bn', urd: 'ur',
+  tam: 'ta', esp: 'eo', epo: 'eo',
+};
+
+export function mapMarcLanguage(value) {
+  const code = String(value ?? '').trim().toLowerCase();
+  return MARC_LANGUAGES[code] || code;
+}
+
+// Prefer the ISBN that was searched for (in whichever form Open Library lists
+// it); otherwise the first valid ISBN-13, then the first valid ISBN-10.
+export function pickIsbn(values, queriedIsbn = '') {
+  const valid = cleanArray(values).map(normalizeIsbn).filter(Boolean);
+  const queried = normalizeIsbn(queriedIsbn);
+  if (queried) {
+    const wanted = toIsbn13(queried);
+    const match = valid.find(value => value === queried)
+      || valid.find(value => toIsbn13(value) === wanted);
+    if (match) return match;
+  }
+  return valid.find(value => value.length === 13)
+    || valid.find(value => value.length === 10)
+    || '';
+}
+
 function normalizeKey(value) {
   const key = String(value || '').trim();
   if (!key) return '';
@@ -51,6 +87,7 @@ function coverFromDocument(document, coversUrl) {
 export function mapOpenLibraryDocument(document, options = {}) {
   const coversUrl = options.coversUrl || DEFAULT_COVERS_URL;
   const isbn = cleanArray(document.isbn);
+  const chosenIsbn = pickIsbn(isbn, options.queryIsbn);
   const workKey = normalizeKey(document.key);
   const editionKeys = cleanArray(document.edition_key);
 
@@ -59,15 +96,13 @@ export function mapOpenLibraryDocument(document, options = {}) {
     subtitle: document.subtitle,
     authors: cleanArray(document.author_name),
     publisher: first(document.publisher),
-    language: first(document.language),
-    isbn: isbn.find(value => value.length === 13)
-      || isbn.find(value => value.length === 10)
-      || '',
+    language: mapMarcLanguage(first(document.language)),
+    isbn: chosenIsbn,
     tags: cleanArray(document.subject),
     identifiers: {
       openLibraryWork: workKey.replace('/works/', ''),
       openLibraryEdition: editionKeys[0] || '',
-      ...(isbn.length ? { isbn: isbn[0] } : {}),
+      ...(chosenIsbn ? { isbn: chosenIsbn } : {}),
     },
     cover: coverFromDocument(document, coversUrl),
   });
@@ -171,7 +206,7 @@ export function createOpenLibraryPlugin(options = {}) {
       const payload = await response.json();
 
       return (payload.docs || [])
-        .map(document => mapOpenLibraryDocument(document, options))
+        .map(document => mapOpenLibraryDocument(document, { ...options, queryIsbn: query?.isbn }))
         .filter(result => result.metadata.title);
     } catch (error) {
       if (error.name === 'AbortError') {

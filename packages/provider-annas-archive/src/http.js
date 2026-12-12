@@ -107,9 +107,8 @@ async function readLimited(response, maxBytes) {
 
 export async function request(url, options = {}) {
   const {
-    method = 'GET',
     headers = {},
-    body,
+    body: initialBody,
     jar,
     fetchImpl = globalThis.fetch,
     maxRedirects = 6,
@@ -118,6 +117,8 @@ export async function request(url, options = {}) {
     allowHost = () => true,
     asBuffer = false,
   } = options;
+  let method = options.method || 'GET';
+  let body = initialBody;
 
   let current = new URL(url);
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
@@ -142,7 +143,10 @@ export async function request(url, options = {}) {
     const location = response.headers.get('location');
     if (response.status >= 300 && response.status < 400 && location) {
       current = new URL(location, current);
-      if (response.status === 303) { method = 'GET'; body = undefined; }
+      if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
+        method = 'GET';
+        body = undefined;
+      }
       continue;
     }
 

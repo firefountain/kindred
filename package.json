@@ -9,7 +9,7 @@
     "install:all": "pnpm install",
     "build": "pnpm --filter kindred-web build",
     "start": "pnpm --filter kindred-server start",
-    "test": "pnpm --filter @kindred/epub-core test",
+    "test": "pnpm -r test",
     "check": "pnpm test && pnpm build"
   }
 }

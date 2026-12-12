@@ -1,8 +1,9 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { BookOpen, Cable, Database, FileText, HardDrive, Library, Newspaper, RefreshCw, Search, Sparkles, Tags, UploadCloud } from 'lucide-vue-next';
+import { BookOpen, Cable, Database, FileText, HardDrive, Library, Newspaper, RefreshCw, Search, ShoppingBag, Sparkles, Tags, UploadCloud } from 'lucide-vue-next';
 import ItemEditDrawer from './components/ItemEditDrawer.vue';
 import ImportReviewModal from './components/ImportReviewModal.vue';
+import StoreView from './views/StoreView.vue';
 import { metadataStore } from './stores/metadata.js';
 import { useLibrary } from './composables/useLibrary.js';
 import * as libraryApi from './api/library.js';
@@ -10,13 +11,17 @@ import * as libraryApi from './api/library.js';
 const library = useLibrary();
 const {
   items, libraries, activeLibraryId, activeLibrary, device,
-  loading, syncing, goodreadsImporting, scanMessage, enrichmentJob, enriching,
+  loading, scanning, loadError, syncing, goodreadsImporting, scanMessage, enrichmentJob, enriching,
   clone, replaceItem, loadLibraries, refreshLibraryList, open: openLibrary,
   scan: scanKindle, importGoodreads: runGoodreadsImport, syncToKindle, enrichMissing,
 } = library;
 
 // UI-local state (selection, inspector, import review).
 const selected = ref(null);
+// Library the selected item belongs to. Store items live in the local library
+// (lib_local), which is usually not the active one, so the drawer carries its
+// own library id rather than mutating activeLibraryId.
+const editingLibraryId = ref('');
 const activeType = ref('book');
 const view = ref('library');
 const filter = ref('');
@@ -50,17 +55,26 @@ const filtered = computed(() => {
 const formatCount = computed(() => new Set(filtered.value.map(item => item.format)).size);
 const activeLabel = computed(() => types.find(type => type.id === activeType.value)?.label || 'Library');
 
-function choose(item) {
+function choose(item, libraryId = activeLibraryId.value) {
   selected.value = clone(item);
+  editingLibraryId.value = libraryId;
   inspectorOpen.value = false;
   metadataStore.clear();
 }
 function editLocal(item) {
-  activeLibraryId.value = 'lib_local';
-  choose(item);
+  choose(item, 'lib_local');
+}
+// Only the drawer that is still showing `itemId` may receive a late response.
+function isStillEditing(itemId, libraryId) {
+  return selected.value?.id === itemId && editingLibraryId.value === libraryId;
+}
+// Update the grid only when the item belongs to the library on screen.
+function replaceVisibleItem(item, libraryId) {
+  if (item && libraryId === activeLibraryId.value) replaceItem(item);
 }
 function closeEditor() {
   selected.value = null;
+  editingLibraryId.value = '';
   inspectorOpen.value = false;
   metadataStore.clear();
 }
@@ -72,39 +86,43 @@ function closeInspector() {
   inspectorOpen.value = false;
   metadataStore.clear();
 }
-function applyInspector(proposal) {
-  const resolved = proposal?.metadata || proposal || {};
-  selected.value = {
+function applyInspector(payload) {
+  // The inspector has already persisted the item; payload is { item, coverUrl }.
+  const resolved = payload?.item || {};
+  if (!selected.value) return;
+  const next = {
     ...selected.value,
     ...resolved,
-    coverUrl: resolved.cover?.url || resolved.coverUrl || selected.value.coverUrl,
+    coverUrl: payload?.coverUrl || resolved.coverUrl || selected.value.coverUrl,
     metadataSource: {
       ...(selected.value.metadataSource || {}),
-      ...(proposal?.metadataProvenance || {}),
+      ...(resolved.metadataProvenance || {}),
     },
   };
+  selected.value = next;
+  replaceVisibleItem(next, editingLibraryId.value);
   inspectorOpen.value = false;
   metadataStore.clear();
 }
 
 async function save() {
+  if (!selected.value || saving.value) return;
+  const itemId = selected.value.id;
+  const libraryId = editingLibraryId.value;
   saving.value = true;
   scanMessage.value = 'Saving locally and writing metadata.calibre to Kindle…';
   try {
-    const payload = await libraryApi.saveItem(activeLibraryId.value, selected.value.id, selected.value, { sync: true });
-    replaceItem(payload.item);
-    selected.value = clone(payload.item);
-    if (payload.sync?.verified) {
-      const n = payload.sync.verifiedEntries || payload.sync.changedEntries || 1;
-      scanMessage.value = `Saved and verified ${n} catalogue entr${n === 1 ? 'y' : 'ies'} on Kindle.`;
-    } else if (payload.warning) {
-      scanMessage.value = payload.warning;
-    } else {
-      scanMessage.value = 'Saved locally.';
+    // 207 (saved locally, Kindle sync failed) is a 2xx, so it arrives here as a
+    // normal payload with `warning`. A 409 from older servers ("nothing to
+    // write") is folded into { item: null, sync: { written: false } }.
+    const payload = await libraryApi.saveItemWithSync(libraryId, itemId, selected.value, { sync: true });
+    const item = payload.item || await libraryApi.getItem(libraryId, itemId).catch(() => null);
+    if (item) {
+      replaceVisibleItem(item, libraryId);
+      if (isStillEditing(itemId, libraryId)) selected.value = clone(item);
     }
+    scanMessage.value = libraryApi.describeSaveResult(payload);
   } catch (error) {
-    // 207 (partial sync) returns a body but apiRequest treats non-2xx as an
-    // error; surface its message, consistent with every other action.
     scanMessage.value = error.message;
   } finally {
     saving.value = false;
@@ -112,11 +130,14 @@ async function save() {
 }
 
 async function refreshSelectedMetadata() {
+  if (!selected.value) return;
+  const itemId = selected.value.id;
+  const libraryId = editingLibraryId.value;
   metadataLoading.value = true;
   try {
-    const payload = await libraryApi.enrichItem(activeLibraryId.value, selected.value.id);
-    selected.value = clone(payload.item);
-    replaceItem(payload.item);
+    const payload = await libraryApi.enrichItem(libraryId, itemId);
+    replaceVisibleItem(payload.item, libraryId);
+    if (isStillEditing(itemId, libraryId)) selected.value = clone(payload.item);
   } catch (error) {
     scanMessage.value = error.message;
   } finally {
@@ -161,7 +182,8 @@ async function sendReviewedBooks() {
     scanMessage.value = `Added ${payload.added.length} reviewed book${payload.added.length === 1 ? '' : 's'} to Kindle${failed ? `; ${failed} failed` : ''}.`;
     cancelBookImport();
   } catch (error) {
-    scanMessage.value = error.message;
+    // 422 when every file failed: { error, added, errors } — show per-file reasons.
+    scanMessage.value = libraryApi.describeUploadError(error);
   } finally {
     addingBooks.value = false;
   }
@@ -201,9 +223,10 @@ onMounted(loadLibraries);
 
     <main>
       <StoreView v-if="view === 'store'" @edit="editLocal" />
-      <header v-if="view === 'library'"><div><h1>{{ activeLabel }}</h1><p>{{ activeLibrary ? `${activeLibrary.name} · available offline` : 'Scan a Kindle to create a remembered library.' }}</p></div><div class="header-actions"><input ref="addBooksInput" type="file" accept=".epub,.mobi,.azw,.azw3,.pdf,.kfx" multiple hidden @change="addBooks" /><input ref="goodreadsInput" type="file" accept=".csv,text/csv" hidden @change="importGoodreads" /><button v-if="activeLibrary" class="primary" :disabled="addingBooks || loading" @click="addBooksInput?.click()"><UploadCloud :size="17" :class="{ spin: addingBooks }" /> {{ addingBooks ? 'Adding…' : 'Add books' }}</button><button v-if="activeLibrary" class="secondary" :disabled="goodreadsImporting" @click="goodreadsInput?.click()"><UploadCloud :size="17" /> {{ goodreadsImporting ? 'Importing…' : 'Import Goodreads export' }}</button><button v-if="activeLibrary" class="secondary" :disabled="syncing || loading" @click="syncMetadataToKindle"><UploadCloud :size="17" :class="{ spin: syncing }" /> {{ syncing ? 'Syncing…' : 'Sync Calibre catalogue' }}</button><button v-if="activeLibrary" class="secondary" :disabled="enriching" @click="enrichMissing"><Sparkles :size="17" :class="{ spin: enriching }" /> {{ enriching ? `${enrichmentJob.current}/${enrichmentJob.total}` : 'Fill metadata holes' }}</button><button class="secondary" @click="scanKindle"><RefreshCw :size="17" :class="{ spin: loading }" /> {{ loading ? 'Scanning…' : 'Scan Kindle' }}</button></div></header>
+      <header v-if="view === 'library'"><div><h1>{{ activeLabel }}</h1><p>{{ activeLibrary ? `${activeLibrary.name} · available offline` : 'Scan a Kindle to create a remembered library.' }}</p></div><div class="header-actions"><input ref="addBooksInput" type="file" accept=".epub,.mobi,.azw,.azw3,.pdf,.kfx" multiple hidden @change="addBooks" /><input ref="goodreadsInput" type="file" accept=".csv,text/csv" hidden @change="importGoodreads" /><button v-if="activeLibrary" class="primary" :disabled="addingBooks || loading || scanning" @click="addBooksInput?.click()"><UploadCloud :size="17" :class="{ spin: addingBooks }" /> {{ addingBooks ? 'Adding…' : 'Add books' }}</button><button v-if="activeLibrary" class="secondary" :disabled="goodreadsImporting" @click="goodreadsInput?.click()"><UploadCloud :size="17" /> {{ goodreadsImporting ? 'Importing…' : 'Import Goodreads export' }}</button><button v-if="activeLibrary" class="secondary" :disabled="syncing || loading || scanning" @click="syncMetadataToKindle"><UploadCloud :size="17" :class="{ spin: syncing }" /> {{ syncing ? 'Syncing…' : 'Sync Calibre catalogue' }}</button><button v-if="activeLibrary" class="secondary" :disabled="enriching" @click="enrichMissing"><Sparkles :size="17" :class="{ spin: enriching }" /> {{ enriching ? `${enrichmentJob.current}/${enrichmentJob.total}` : 'Fill metadata holes' }}</button><button class="secondary" :disabled="scanning || loading" @click="scanKindle"><RefreshCw :size="17" :class="{ spin: scanning }" /> {{ scanning ? 'Scanning…' : 'Scan Kindle' }}</button></div></header>
       <section v-if="view === 'library'" class="toolbar"><label><Search :size="18"/><input v-model="filter" :placeholder="`Search ${activeLabel.toLowerCase()}, authors, tags…`" /></label><div class="summary"><span>{{ filtered.length }} items</span><span>{{ formatCount }} formats</span></div></section>
-      <section v-if="view === 'library' && !activeLibrary" class="empty"><div><Cable :size="38"/><h2>No saved library yet</h2><p>Connect and unlock a Kindle, close OpenMTP, then scan it once. Kindred will remember it afterwards.</p><p v-if="scanMessage"><code>{{ scanMessage }}</code></p></div></section>
+      <section v-if="view === 'library' && loadError" class="empty load-error" role="alert"><div><Database :size="38"/><h2>Kindred could not load your libraries</h2><p>{{ loadError }}</p><button class="secondary" :disabled="loading" @click="loadLibraries">Retry</button></div></section>
+      <section v-else-if="view === 'library' && !activeLibrary" class="empty"><div><Cable :size="38"/><h2>No saved library yet</h2><p>Connect and unlock a Kindle, close OpenMTP, then scan it once. Kindred will remember it afterwards.</p><p v-if="scanMessage"><code>{{ scanMessage }}</code></p></div></section>
       <section v-else-if="view === 'library' && !filtered.length" class="empty"><div><Database :size="38"/><h2>No {{ activeLabel.toLowerCase() }} found</h2><p>The resolver found nothing in this category.</p></div></section>
       <section v-else-if="view === 'library'" class="grid"><button v-for="item in filtered" :key="item.id" class="book-card" @click="choose(item)"><div class="cover" :style="item.coverUrl ? { backgroundImage: `url(${item.coverUrl})` } : {}"><BookOpen v-if="!item.coverUrl" :size="28"/><span>{{ item.format }}</span></div><div class="book-info"><h3>{{ item.title }}</h3><p>{{ item.authors?.join(', ') || (item.asin ? `ASIN ${item.asin}` : 'Metadata not extracted yet') }}</p><div class="chips"><span v-for="tag in (item.tags || []).slice(0, 2)" :key="tag">{{ tag }}</span><small>{{ formatBytes(item.size) }}</small></div></div></button></section>
     </main>
@@ -224,6 +247,7 @@ onMounted(loadLibraries);
       :saving="saving"
       :metadata-loading="metadataLoading"
       :inspector-open="inspectorOpen"
+      :library-id="editingLibraryId"
       @close="closeEditor"
       @save="save"
       @refresh-metadata="refreshSelectedMetadata"

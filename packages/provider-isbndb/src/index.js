@@ -21,6 +21,8 @@ export function buildIsbndbSearchUrl(query = {}, options = {}) {
   if (isbn) return new URL(`/book/${encodeURIComponent(isbn)}`, baseUrl);
 
   const title = String(query.title || '').trim();
+  // Nothing to look up: /books/ with an empty title is not a valid request.
+  if (!title) return null;
   const url = new URL(`/books/${encodeURIComponent(title)}`, baseUrl);
   url.searchParams.set('pageSize', String(Math.max(1, Math.min(Number(options.limit) || 10, 20))));
   url.searchParams.set('column', 'title');
@@ -72,16 +74,20 @@ export function createIsbndbPlugin(options = {}) {
   async function search(query, context = {}) {
     // ISBNdb is a paid API; without a key the provider is inert rather than erroring.
     if (!apiKey) return [];
+    const url = buildIsbndbSearchUrl(query, options);
+    if (!url) return [];
 
     const controller = new AbortController();
     const timeoutMs = Number(context.timeoutMs || options.timeoutMs) || 8000;
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const url = buildIsbndbSearchUrl(query, options);
       const response = await transport(url, {
         headers: { Accept: 'application/json', Authorization: apiKey },
         signal: controller.signal,
       });
+      // ISBNdb answers 404 for an unknown ISBN / no title hits: that is "no
+      // results", not a provider failure.
+      if (response.status === 404) return [];
       if (!response.ok) throw new Error(`ISBNdb request failed with status ${response.status}.`);
       const payload = await response.json();
       const books = payload.books || (payload.book ? [payload.book] : []);

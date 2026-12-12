@@ -1,7 +1,11 @@
 import {
   DEFAULT_PROVIDER_PRIORITY,
   normalizeMetadata,
+  toIsbn13,
 } from '@kindred/metadata-core';
+
+/** Records scoring below this against a titled/ISBN'd anchor are discarded. */
+export const MIN_MATCH_SCORE = 0.5;
 
 const SCALAR_FIELDS = [
   'title',
@@ -43,41 +47,71 @@ function jaccard(left, right) {
   return intersection / (left.size + right.size - intersection);
 }
 
-/**
- * Score how well a provider record matches a known anchor (the book being
- * searched for / enriched). A shared ISBN is definitive; otherwise we blend
- * normalized title and author token overlap. Returns 0..1.
- */
-export function matchScore(anchor = {}, candidate = {}) {
+function titleSimilarity(left, right) {
+  const a = tokenSet(left);
+  const b = tokenSet(right);
+  if (!a.size || !b.size) return 0;
+  let intersection = 0;
+  for (const token of a) if (b.has(token)) intersection += 1;
+  // A title fully contained in the other ("World War Z" vs "World War Z: An
+  // Oral History") is a strong but not perfect match; an exact title still
+  // outranks it.
+  const containment = intersection === Math.min(a.size, b.size) ? 0.8 : 0;
+  return Math.max(jaccard(a, b), containment);
+}
+
+function compareRecords(anchor = {}, candidate = {}) {
   const a = normalizeMetadata(anchor);
   const c = normalizeMetadata(candidate.metadata ?? candidate);
 
-  if (a.isbn && c.isbn) return a.isbn === c.isbn ? 1 : 0;
-  if (a.asin && c.asin && a.asin === c.asin) return 1;
+  // Compare ISBNs in ISBN-13 form so the ISBN-10 and ISBN-13 of the same
+  // edition are recognised as identical.
+  const aIsbn = toIsbn13(a.isbn);
+  const cIsbn = toIsbn13(c.isbn);
+  if (aIsbn && cIsbn) return { score: aIsbn === cIsbn ? 1 : 0, comparable: true };
+  if (a.asin && c.asin && a.asin === c.asin) return { score: 1, comparable: true };
 
   let total = 0;
   let signals = 0;
-  if (a.title || c.title) { total += jaccard(tokenSet(a.title), tokenSet(c.title)); signals += 1; }
+  if (a.title && c.title) { total += titleSimilarity(a.title, c.title); signals += 1; }
   const aAuthors = tokenSet((a.authors || []).join(' '));
   const cAuthors = tokenSet((c.authors || []).join(' '));
-  if (aAuthors.size || cAuthors.size) { total += jaccard(aAuthors, cAuthors); signals += 1; }
+  if (aAuthors.size && cAuthors.size) { total += jaccard(aAuthors, cAuthors); signals += 1; }
 
-  return signals ? total / signals : 0;
+  return { score: signals ? total / signals : 0, comparable: signals > 0 };
+}
+
+/**
+ * Score how well a provider record matches a known anchor (the book being
+ * searched for / enriched). A shared ISBN is definitive (ISBN-10 and ISBN-13
+ * forms are equivalent); otherwise we blend normalized title and author token
+ * overlap over the signals both sides carry. Returns 0..1.
+ */
+export function matchScore(anchor = {}, candidate = {}) {
+  return compareRecords(anchor, candidate).score;
 }
 
 /**
  * Collapse a flat list of provider records to a single best-matching record
  * per provider, measured against the anchor. This prevents a provider that
  * returns many unrelated search hits from contributing fields drawn from
- * different books ("Frankenstein" resolution). When the anchor carries no
- * identity (empty query), falls back to the highest-confidence record per
- * provider so nothing is silently dropped.
+ * different books ("Frankenstein" resolution). When the anchor has a title or
+ * ISBN, records scoring below `minScore` (default MIN_MATCH_SCORE) are
+ * dropped entirely, so a provider whose only hit is a different book
+ * contributes nothing. Records sharing no comparable signal with the anchor
+ * are kept (the provider matched on something we cannot check). When the
+ * anchor carries no identity (empty query), falls back to the
+ * highest-confidence record per provider so nothing is silently dropped.
  */
-export function selectBestPerProvider(records = [], anchor = {}) {
+export function selectBestPerProvider(records = [], anchor = {}, options = {}) {
+  const normalizedAnchor = normalizeMetadata(anchor);
+  const enforceThreshold = Boolean(normalizedAnchor.title || normalizedAnchor.isbn);
+  const minScore = options.minScore ?? MIN_MATCH_SCORE;
   const byProvider = new Map();
   for (const record of records) {
     const providerId = record.providerId || record.source || 'unknown';
-    const score = matchScore(anchor, record);
+    const { score, comparable } = compareRecords(anchor, record);
+    if (enforceThreshold && comparable && score < minScore) continue;
     const confidence = Number(record.confidence ?? 0.5);
     const previous = byProvider.get(providerId);
     if (
@@ -172,6 +206,14 @@ function chooseWinner(candidates, priorities) {
   })[0] || null;
 }
 
+// ISBN-10 and ISBN-13 of the same edition are not a conflict.
+function conflictKey(field, value) {
+  if (field === 'isbn' || field === 'identifiers.isbn') {
+    return toIsbn13(value) || JSON.stringify(value);
+  }
+  return JSON.stringify(value);
+}
+
 function dedupe(values) {
   return [...new Set(values.map(value => String(value).trim()).filter(Boolean))];
 }
@@ -242,7 +284,7 @@ export function resolveMetadata(records = [], options = {}) {
         : 'highest-weighted-confidence',
     });
 
-    const distinct = [...new Set(candidates.map(candidate => JSON.stringify(candidate.value)))];
+    const distinct = [...new Set(candidates.map(candidate => conflictKey(field, candidate.value)))];
     if (distinct.length > 1 && ['isbn', 'asin'].includes(field)) {
       conflicts.push({
         field,
@@ -316,7 +358,7 @@ export function resolveMetadata(records = [], options = {}) {
         : 'highest-weighted-confidence',
     });
 
-    const distinct = [...new Set(candidates.map(candidate => JSON.stringify(candidate.value)))];
+    const distinct = [...new Set(candidates.map(candidate => conflictKey(field, candidate.value)))];
     if (distinct.length > 1) {
       conflicts.push({
         field,

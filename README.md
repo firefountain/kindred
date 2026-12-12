@@ -21,8 +21,6 @@ Kindred currently includes:
 - direct book upload to Kindle
 - `@kindred/epub-core` for embedded EPUB metadata and cover read/write
 - `@kindred/metadata-core` for canonical metadata and deterministic merging
-- `@kindred/library-core` for logical books with multiple file formats
-- `@kindred/device-core` for device abstractions and capabilities
 - `@kindred/plugin-core` for metadata provider registration and execution
 - `@kindred/metadata-engine` for field-level scoring, provenance, conflicts, and cover ranking
 - Open Library and Google Books provider plugins
@@ -42,8 +40,6 @@ packages/epub-core/               EPUB metadata and cover engine
 packages/metadata-core/           Canonical metadata model
 packages/metadata-engine/         Field resolution, provenance and conflicts
 packages/metadata-service/        Provider orchestration
-packages/library-core/            Logical library-item model
-packages/device-core/             Device abstractions
 packages/plugin-core/             Metadata plugin registry
 packages/provider-open-library/   Open Library provider
 packages/provider-google-books/   Google Books provider

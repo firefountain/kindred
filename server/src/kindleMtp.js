@@ -17,21 +17,70 @@ function extension(name) {
   return index >= 0 ? name.slice(index).toLowerCase() : '';
 }
 
-function timeout(promise, label, ms = 30_000) {
+// Set on an Mtp instance once any of its USB operations timed out. A timeout
+// only abandons the promise; the USB transfer itself keeps running, so such a
+// session must be torn down with a reset instead of a polite CloseSession.
+const TIMED_OUT = Symbol.for('kindred.mtp.timedOut');
+
+export class MtpTimeoutError extends Error {}
+
+function timeout(promise, label, ms = 30_000, mtp = null) {
   let timer;
   return Promise.race([
     promise,
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+      timer = setTimeout(() => {
+        if (mtp) mtp[TIMED_OUT] = true;
+        reject(new MtpTimeoutError(`${label} timed out after ${ms} ms`));
+      }, ms);
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+// SendObject moves the whole book over USB; a fixed 60 s is too short for a
+// large PDF on a slow link. Allow 60 s plus 1 s per 2 MB.
+export function sendObjectTimeoutMs(byteLength = 0) {
+  return 60_000 + Math.ceil(Math.max(0, byteLength) / (2 * 1024 * 1024)) * 1000;
 }
 
 function waitForReady(mtp) {
   return timeout(new Promise((resolve, reject) => {
     mtp.addEventListener('ready', resolve, { once: true });
     mtp.addEventListener('error', () => reject(new Error('Unable to claim the Kindle USB interface. Close OpenMTP and retry.')), { once: true });
-  }), 'Kindle USB connection');
+  }), 'Kindle USB connection', 30_000, mtp);
+}
+
+// Cancel whatever is still in flight: a USB reset clears the Kindle's side of
+// a half-finished transaction and closing the handle releases the interface
+// (node-usb aborts pending endpoint transfers on release).
+async function abortMtp(mtp) {
+  const device = mtp?.device;
+  if (!device) return;
+  console.warn('Resetting the Kindle USB connection after a timed-out MTP transfer.');
+  if (typeof device.reset === 'function') {
+    await timeout(Promise.resolve().then(() => device.reset()), 'USB reset', 5_000)
+      .catch(error => console.warn(`USB reset warning: ${error.message}`));
+  }
+  if (typeof device.close === 'function') {
+    await timeout(Promise.resolve().then(() => device.close()), 'USB close', 5_000)
+      .catch(error => console.warn(`USB close warning: ${error.message}`));
+  }
+}
+
+// Every device operation runs inside the caller's MTP lock, so this must not
+// return until the device is really free for the next operation.
+async function releaseMtp(mtp, label = 'MTP close') {
+  if (!mtp) return;
+  if (!mtp[TIMED_OUT]) {
+    try {
+      await timeout(mtp.close(), label, 10_000, mtp);
+      return;
+    } catch (error) {
+      console.warn(`${label} warning: ${error.message}`);
+      if (!mtp[TIMED_OUT]) return;
+    }
+  }
+  await abortMtp(mtp);
 }
 
 function readString(view, offset) {
@@ -93,10 +142,28 @@ function parseObjectInfo(payload, handle) {
   };
 }
 
+// Run one MTP operation with a data-in phase and consume its whole
+// transaction: Data Block, then the Response Block. Leaving the response
+// unread (as webmtp's readData() does) makes the *next* readResponse() pick up
+// this stale response instead of its own. Packets from older transactions are
+// skipped, and a response that arrives without data is reported as a failure.
 async function commandWithData(mtp, code, payload, label, ms = 30_000) {
-  await timeout(mtp.write(mtp.buildContainerPacket({ type: 1, code, payload })), `${label} write`, ms);
-  const data = await timeout(mtp.readData(), `${label} data`, ms);
-  return data;
+  const tx = mtp.transactionID;
+  await timeout(mtp.write(mtp.buildContainerPacket({ type: 1, code, payload })), `${label} write`, ms, mtp);
+  return timeout((async () => {
+    let data = null;
+    for (;;) {
+      const packet = await mtp.read();
+      if (!packet) throw new Error(`${label}: no MTP response`);
+      if (!packet.type) continue; // babble / zero-length transfer
+      if (packet.transactionID !== tx) continue; // stale packet from an earlier transaction
+      if (packet.type === 'Data Block') { data = packet; continue; }
+      if (packet.type !== 'Response Block') continue;
+      if (packet.code !== 'OK') throw new Error(`${label} failed: ${packet.code}`);
+      if (!data) throw new Error(`${label}: response without data`);
+      return data;
+    }
+  })(), `${label} data`, ms, mtp);
 }
 
 async function getHandles(mtp, parentHandle = ROOT_PARENT, storageId = 0xffffffff) {
@@ -206,15 +273,15 @@ function logicalKey(title) {
   return title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-export async function scanKindleMtp({ onProgress } = {}) {
-  const mtp = new Mtp(VENDOR_ID, PRODUCT_ID);
+export async function scanKindleMtp({ onProgress, Mtp: MtpClass = Mtp } = {}) {
+  const mtp = new MtpClass(VENDOR_ID, PRODUCT_ID);
   const startedAt = Date.now();
   const report = (phase, current = 0, total = 0) => onProgress?.({ phase, current, total });
 
   try {
     report('connecting');
     await waitForReady(mtp);
-    await timeout(mtp.openSession(), 'MTP open session');
+    await timeout(mtp.openSession(), 'MTP open session', 30_000, mtp);
 
     report('listing');
 
@@ -345,9 +412,7 @@ export async function scanKindleMtp({ onProgress } = {}) {
     };
   } finally {
     report('closing');
-    await timeout(mtp.close(), 'MTP close', 10_000).catch(error => {
-      console.warn(`MTP close warning: ${error.message}`);
-    });
+    await releaseMtp(mtp);
   }
 }
 
@@ -406,36 +471,46 @@ function buildDataPacket(code, transactionId, payload) {
   return buffer;
 }
 
-async function readResponse(mtp, label, ms = 30_000) {
+// Read the Response Block for transaction `tx`, skipping stale responses (and
+// any data/event packets) left over from earlier transactions.
+async function readResponse(mtp, label, ms = 30_000, tx = null) {
   return timeout((async () => {
     for (;;) {
       const packet = await mtp.read();
       if (!packet) throw new Error(`${label}: no MTP response`);
-      if (packet.type === 'Response Block') return packet;
+      if (packet.type !== 'Response Block') continue;
+      if (tx != null && packet.transactionID !== tx) continue;
+      return packet;
     }
-  })(), label, ms);
+  })(), label, ms, mtp);
 }
 
 async function deleteObject(mtp, handle) {
-  await timeout(mtp.write(mtp.buildContainerPacket({ type: 1, code: DELETE_OBJECT, payload: [handle, 0] })), 'DeleteObject write');
-  const response = await readResponse(mtp, 'DeleteObject response');
+  const tx = mtp.transactionID;
+  await timeout(mtp.write(mtp.buildContainerPacket({ type: 1, code: DELETE_OBJECT, payload: [handle, 0] })), 'DeleteObject write', 30_000, mtp);
+  const response = await readResponse(mtp, 'DeleteObject response', 30_000, tx);
   if (response.code !== 'OK') throw new Error(`DeleteObject failed: ${response.code}`);
 }
 
 async function sendObject(mtp, { storageId, parentHandle, filename, bytes }) {
   const info = buildObjectInfoDataset({ storageId, parentHandle: parentHandle === ROOT_PARENT ? 0 : parentHandle, filename, size: bytes.byteLength });
   const infoTx = mtp.transactionID;
-  await timeout(mtp.write(mtp.buildContainerPacket({ type: 1, code: SEND_OBJECT_INFO, payload: [storageId, parentHandle] })), 'SendObjectInfo command');
-  await timeout(mtp.write(buildDataPacket(SEND_OBJECT_INFO, infoTx, info)), 'SendObjectInfo data');
-  const infoResponse = await readResponse(mtp, 'SendObjectInfo response');
+  await timeout(mtp.write(mtp.buildContainerPacket({ type: 1, code: SEND_OBJECT_INFO, payload: [storageId, parentHandle] })), 'SendObjectInfo command', 30_000, mtp);
+  await timeout(mtp.write(buildDataPacket(SEND_OBJECT_INFO, infoTx, info)), 'SendObjectInfo data', 30_000, mtp);
+  const infoResponse = await readResponse(mtp, 'SendObjectInfo response', 30_000, infoTx);
   if (infoResponse.code !== 'OK') throw new Error(`SendObjectInfo failed: ${infoResponse.code}`);
   const newHandle = infoResponse.parameters?.[2] || infoResponse.parameters?.at(-1) || 0;
 
   const objectTx = mtp.transactionID;
-  await timeout(mtp.write(mtp.buildContainerPacket({ type: 1, code: SEND_OBJECT, payload: [] })), 'SendObject command');
-  await timeout(mtp.write(buildDataPacket(SEND_OBJECT, objectTx, bytes)), 'SendObject data', 60_000);
-  const objectResponse = await readResponse(mtp, 'SendObject response', 60_000);
-  if (objectResponse.code !== 'OK') throw new Error(`SendObject failed: ${objectResponse.code}`);
+  const transferMs = sendObjectTimeoutMs(bytes.byteLength);
+  await timeout(mtp.write(mtp.buildContainerPacket({ type: 1, code: SEND_OBJECT, payload: [] })), 'SendObject command', 30_000, mtp);
+  await timeout(mtp.write(buildDataPacket(SEND_OBJECT, objectTx, bytes)), 'SendObject data', transferMs, mtp);
+  const objectResponse = await readResponse(mtp, 'SendObject response', transferMs, objectTx);
+  if (objectResponse.code !== 'OK') {
+    const error = new Error(`SendObject failed: ${objectResponse.code}`);
+    error.newHandle = newHandle;
+    throw error;
+  }
   return newHandle;
 }
 
@@ -579,15 +654,62 @@ function sha256(bytes) {
   return crypto.createHash('sha256').update(Buffer.from(bytes)).digest('hex');
 }
 
-async function readRootCalibreFile(mtp) {
+async function rootObjects(mtp) {
   const rootHandles = await getHandles(mtp);
   const roots = [];
   for (const handle of rootHandles) roots.push(await getObjectInfo(mtp, handle));
-  const current = roots.find(info => !info.isFolder && info.filename.toLowerCase() === 'metadata.calibre');
+  return roots;
+}
+
+function isRootCalibreFile(info) {
+  return !info.isFolder && info.filename.toLowerCase() === 'metadata.calibre';
+}
+
+async function readRootCalibreFile(mtp) {
+  const roots = await rootObjects(mtp);
+  const current = roots.find(isRootCalibreFile);
   if (!current) throw new Error('metadata.calibre was not found on this Kindle');
+  // getObjectBytes consumes the GetObject response itself.
   const bytes = await getObjectBytes(mtp, current.handle, 'Read metadata.calibre');
-  await readResponse(mtp, 'Read metadata.calibre completion');
   return { current, bytes };
+}
+
+async function openMtpSession(MtpClass, label = 'MTP open session') {
+  const mtp = new MtpClass(VENDOR_ID, PRODUCT_ID);
+  try {
+    await waitForReady(mtp);
+    await timeout(mtp.openSession(), label, 30_000, mtp);
+    return mtp;
+  } catch (error) {
+    await releaseMtp(mtp);
+    throw error;
+  }
+}
+
+// Put the original catalogue back after a failed write. Runs in a fresh
+// session (the write session may be closed or wedged): remove whatever
+// metadata.calibre the failed write left at the root (the new handle, or a
+// partial object it created), send the original bytes, and read them back.
+async function restoreCalibreFile(MtpClass, { storageId, originalBytes, newHandle }) {
+  const mtp = await openMtpSession(MtpClass, 'MTP rollback session');
+  try {
+    const leftovers = (await rootObjects(mtp)).filter(isRootCalibreFile).map(info => info.handle);
+    if (newHandle && !leftovers.includes(newHandle)) leftovers.push(newHandle);
+    for (const handle of leftovers) {
+      try {
+        await deleteObject(mtp, handle);
+      } catch (error) {
+        // A newHandle that never materialised cannot be deleted; anything that
+        // is actually listed at the root must go before the restore.
+        if (handle !== newHandle || (await rootObjects(mtp)).some(info => info.handle === handle)) throw error;
+      }
+    }
+    await sendObject(mtp, { storageId, parentHandle: ROOT_PARENT, filename: 'metadata.calibre', bytes: originalBytes });
+    const { bytes: restored } = await readRootCalibreFile(mtp);
+    if (sha256(restored) !== sha256(originalBytes)) throw new Error('restored metadata.calibre does not match the original bytes');
+  } finally {
+    await releaseMtp(mtp, 'MTP rollback close');
+  }
 }
 
 function comparableEntry(entry = {}) {
@@ -618,7 +740,7 @@ function verifyPreparedChanges(entries, libraryItems, changes) {
       failedChanges.push({ ...change, reason: 'Saved item not found during verification' });
       continue;
     }
-    const entry = findEntryForItem(entries, item);
+    const entry = findEntryForItem(entries, item)?.entry;
     if (!entry) {
       failedChanges.push({ ...change, reason: 'Entry missing after Kindle write' });
       continue;
@@ -632,17 +754,24 @@ function verifyPreparedChanges(entries, libraryItems, changes) {
   return { verifiedChanges, failedChanges };
 }
 
-export async function syncCalibreMetadataToKindle({ library, dryRun = true, backupDir = '' } = {}) {
+export async function syncCalibreMetadataToKindle({ library, dryRun = true, backupDir = '', Mtp: MtpClass = Mtp } = {}) {
   if (!library) throw new Error('Library is required');
-  const mtp = new Mtp(VENDOR_ID, PRODUCT_ID);
+  // Every step below, including verification and rollback, runs inside the
+  // caller's single MTP lock slot; sessions are opened one at a time.
+  let mtp = await openMtpSession(MtpClass);
+  let current;
+  let originalBytes;
+  let prepared;
+  let payload;
+  let preview;
+  let backupPath = '';
+  let newHandle = 0;
   try {
-    await waitForReady(mtp);
-    await timeout(mtp.openSession(), 'MTP open session');
-    const { current, bytes: originalBytes } = await readRootCalibreFile(mtp);
+    ({ current, bytes: originalBytes } = await readRootCalibreFile(mtp));
     const originalEntries = parseCalibreMetadata(originalBytes);
-    const prepared = prepareCalibreSync(originalEntries, library.items || []);
-    const payload = new TextEncoder().encode(JSON.stringify(prepared.entries));
-    const preview = {
+    prepared = prepareCalibreSync(originalEntries, library.items || []);
+    payload = new TextEncoder().encode(JSON.stringify(prepared.entries));
+    preview = {
       dryRun: Boolean(dryRun),
       changedEntries: prepared.changes.length,
       skippedEntries: prepared.skipped.length,
@@ -653,9 +782,11 @@ export async function syncCalibreMetadataToKindle({ library, dryRun = true, back
       changes: prepared.changes,
       skipped: prepared.skipped,
     };
-    if (dryRun || !prepared.changes.length) return preview;
+    if (dryRun || !prepared.changes.length) {
+      await releaseMtp(mtp);
+      return preview;
+    }
 
-    let backupPath = '';
     if (backupDir) {
       const fs = await import('node:fs');
       const path = await import('node:path');
@@ -664,69 +795,73 @@ export async function syncCalibreMetadataToKindle({ library, dryRun = true, back
       fs.writeFileSync(backupPath, originalBytes);
     }
 
+    // Nothing has been changed on the device until this delete succeeds.
     await deleteObject(mtp, current.handle);
+  } catch (error) {
+    await releaseMtp(mtp);
+    throw error;
+  }
+
+  try {
     try {
-      const newHandle = await sendObject(mtp, {
+      newHandle = await sendObject(mtp, {
         storageId: current.storageId,
         parentHandle: ROOT_PARENT,
         filename: 'metadata.calibre',
         bytes: payload,
       });
+    } catch (error) {
+      if (error.newHandle) newHandle = error.newHandle;
+      throw error;
+    } finally {
       // Do not trust a successful MTP response alone. Close, reconnect, read the
       // file back from the Kindle and compare the exact bytes we intended to write.
-      await timeout(mtp.close(), 'MTP close before verification', 10_000).catch(() => undefined);
-
-      const verifyMtp = new Mtp(VENDOR_ID, PRODUCT_ID);
-      try {
-        await waitForReady(verifyMtp);
-        await timeout(verifyMtp.openSession(), 'MTP verification session');
-        const { bytes: verifiedBytes } = await readRootCalibreFile(verifyMtp);
-        const writtenSha256 = sha256(verifiedBytes);
-        const verified = writtenSha256 === preview.outputSha256;
-        if (!verified) {
-          throw new Error(`Kindle write verification failed: expected ${preview.outputSha256}, read back ${writtenSha256}`);
-        }
-        const verifiedEntries = parseCalibreMetadata(verifiedBytes);
-        const fieldVerification = verifyPreparedChanges(verifiedEntries, library.items || [], prepared.changes);
-        if (fieldVerification.failedChanges.length) {
-          throw new Error(`Kindle catalogue hash matched but ${fieldVerification.failedChanges.length} changed entr${fieldVerification.failedChanges.length === 1 ? 'y was' : 'ies were'} not readable with the expected metadata`);
-        }
-        return {
-          ...preview,
-          dryRun: false,
-          written: true,
-          verified: true,
-          newHandle,
-          backupPath,
-          writtenSha256,
-          verifiedEntries: fieldVerification.verifiedChanges.length,
-          verifiedChanges: fieldVerification.verifiedChanges,
-          target: 'metadata.calibre',
-          affectsKindleDisplay: false,
-        };
-      } finally {
-        await timeout(verifyMtp.close(), 'MTP verification close', 10_000).catch(() => undefined);
-      }
-    } catch (error) {
-      try {
-        await sendObject(mtp, {
-          storageId: current.storageId,
-          parentHandle: ROOT_PARENT,
-          filename: 'metadata.calibre',
-          bytes: originalBytes,
-        });
-      } catch (restoreError) {
-        throw new Error(`${error.message}. Automatic rollback also failed: ${restoreError.message}. Backup: ${backupPath || 'not written'}`);
-      }
-      throw new Error(`${error.message}. Original metadata.calibre was restored.`);
+      await releaseMtp(mtp, 'MTP close before verification');
+      mtp = null;
     }
+
+    const verifyMtp = await openMtpSession(MtpClass, 'MTP verification session');
+    try {
+      const { bytes: verifiedBytes } = await readRootCalibreFile(verifyMtp);
+      const writtenSha256 = sha256(verifiedBytes);
+      if (writtenSha256 !== preview.outputSha256) {
+        throw new Error(`Kindle write verification failed: expected ${preview.outputSha256}, read back ${writtenSha256}`);
+      }
+      const verifiedEntries = parseCalibreMetadata(verifiedBytes);
+      const fieldVerification = verifyPreparedChanges(verifiedEntries, library.items || [], prepared.changes);
+      if (fieldVerification.failedChanges.length) {
+        throw new Error(`Kindle catalogue hash matched but ${fieldVerification.failedChanges.length} changed entr${fieldVerification.failedChanges.length === 1 ? 'y was' : 'ies were'} not readable with the expected metadata`);
+      }
+      return {
+        ...preview,
+        dryRun: false,
+        written: true,
+        verified: true,
+        newHandle,
+        backupPath,
+        writtenSha256,
+        verifiedEntries: fieldVerification.verifiedChanges.length,
+        verifiedChanges: fieldVerification.verifiedChanges,
+        target: 'metadata.calibre',
+        affectsKindleDisplay: false,
+      };
+    } finally {
+      await releaseMtp(verifyMtp, 'MTP verification close');
+    }
+  } catch (error) {
+    try {
+      await restoreCalibreFile(MtpClass, { storageId: current.storageId, originalBytes, newHandle });
+    } catch (restoreError) {
+      throw new Error(`${error.message}. Automatic rollback also failed: ${restoreError.message}. Backup: ${backupPath || 'not written'}`);
+    }
+    throw new Error(`${error.message}. Original metadata.calibre was restored.`);
   } finally {
-    await timeout(mtp.close(), 'MTP close', 10_000).catch(() => undefined);
+    if (mtp) await releaseMtp(mtp);
   }
 }
 
 
-function safeUploadFilename(value = '') {
+export function safeUploadFilename(value = '') {
   return String(value)
     .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
     .replace(/^\.+/, '')
@@ -734,16 +869,12 @@ function safeUploadFilename(value = '') {
     .slice(0, 220) || `book-${Date.now()}`;
 }
 
-export async function uploadBookToKindle({ filename, bytes } = {}) {
+export async function uploadBookToKindle({ filename, bytes, Mtp: MtpClass = Mtp } = {}) {
   if (!filename || !bytes?.byteLength) throw new Error('A non-empty book file is required');
-  const mtp = new Mtp(VENDOR_ID, PRODUCT_ID);
   const cleanFilename = safeUploadFilename(filename);
+  const mtp = await openMtpSession(MtpClass);
   try {
-    await waitForReady(mtp);
-    await timeout(mtp.openSession(), 'MTP open session');
-    const rootHandles = await getHandles(mtp);
-    const roots = [];
-    for (const handle of rootHandles) roots.push(await getObjectInfo(mtp, handle));
+    const roots = await rootObjects(mtp);
     const documents = roots.find(info => info.isFolder && info.filename.toLowerCase() === 'documents');
     if (!documents) throw new Error('The Kindle /documents folder was not found');
 
@@ -775,6 +906,6 @@ export async function uploadBookToKindle({ filename, bytes } = {}) {
       path: `/documents/${cleanFilename}`,
     };
   } finally {
-    await timeout(mtp.close(), 'MTP close', 10_000).catch(error => console.warn(`MTP close warning: ${error.message}`));
+    await releaseMtp(mtp);
   }
 }

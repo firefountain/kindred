@@ -1,5 +1,6 @@
 import { computed, reactive, readonly } from 'vue';
 import { enrichMetadata, searchMetadata } from '../api/metadata.js';
+import { isAbortError } from '../api/client.js';
 
 function emptyState() {
   return {
@@ -66,7 +67,7 @@ export function createMetadataStore(options = {}) {
       applyResult(payload);
       return payload;
     } catch (error) {
-      if (request.id !== requestSequence || error.name === 'AbortError') return null;
+      if (request.id !== requestSequence || isAbortError(error)) return null;
       state.transportError = {
         name: error.name,
         message: error.message,
@@ -103,13 +104,22 @@ export function createMetadataStore(options = {}) {
 
     applyResolvedMetadata(book) {
       if (!state.result?.metadata) return book;
+      // The resolver reports the chosen cover as `cover` ({ url, source, ... });
+      // library items and the persistence API use a flat `coverUrl`, so carry
+      // the selected cover through both shapes.
+      const cover = state.selectedCover || state.result.metadata.cover || null;
+      const coverUrl = cover?.url || state.result.metadata.coverUrl || book?.coverUrl || book?.metadata?.coverUrl;
+      const withCover = coverUrl ? { coverUrl } : {};
       return {
         ...book,
         ...state.result.metadata,
+        ...withCover,
+        selectedCover: cover,
         metadata: {
           ...(book?.metadata || {}),
           ...state.result.metadata,
-          cover: state.selectedCover || state.result.metadata.cover || null,
+          ...withCover,
+          cover,
         },
         metadataProvenance: state.result.provenance || {},
         metadataDecisions: state.result.decisions || [],

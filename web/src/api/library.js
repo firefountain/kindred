@@ -1,4 +1,4 @@
-import { apiRequest } from './client.js';
+import { ApiError, apiRequest } from './client.js';
 
 // Thin wrappers over the v1 library HTTP API. Everything goes through
 // apiRequest so calls honor VITE_API_BASE_URL and raise structured ApiError.
@@ -23,6 +23,52 @@ export function saveItem(libraryId, itemId, item, { sync = true, ...options } = 
   return apiRequest(`/api/v1/libraries/${libraryId}/items/${itemId}?sync=${sync}`, {
     method: 'PUT', body: item, signal: options.signal, fetch: options.fetch,
   });
+}
+
+export async function getItem(libraryId, itemId, options = {}) {
+  const payload = await apiRequest(`/api/v1/libraries/${libraryId}/items`, { signal: options.signal, fetch: options.fetch });
+  return (payload?.items || []).find(item => item.id === itemId) || null;
+}
+
+// Save an item and normalise the Kindle-sync outcome. The server answers 200
+// with `sync.written === false` when the Kindle catalogue has nothing to
+// change; older servers answered 409 for the same case. Either way the edit
+// is saved locally, so a 409 is folded into a normal result (with item: null,
+// meaning the caller should refetch the saved item) rather than an error.
+export async function saveItemWithSync(libraryId, itemId, item, options = {}) {
+  try {
+    return await saveItem(libraryId, itemId, item, options);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 409) throw error;
+    return {
+      item: null,
+      sync: { attempted: true, written: false, reason: error.payload?.error || error.message, preview: error.payload?.preview },
+    };
+  }
+}
+
+// Human-readable status line for a saveItemWithSync result.
+export function describeSaveResult(payload = {}) {
+  const sync = payload?.sync || {};
+  if (sync.verified) {
+    const n = sync.verifiedEntries || sync.changedEntries || 1;
+    return `Saved and verified ${n} catalogue entr${n === 1 ? 'y' : 'ies'} on Kindle.`;
+  }
+  if (payload?.warning) return payload.warning;
+  if (sync.written === false) {
+    return `Saved locally; nothing written to Kindle${sync.reason ? ` (${sync.reason})` : ''}.`;
+  }
+  return 'Saved locally.';
+}
+
+// Message for a failed book upload: the server's error plus per-file errors.
+export function describeUploadError(error) {
+  const payload = error?.payload || {};
+  const head = payload.error || error?.message || 'Upload failed.';
+  const errors = Array.isArray(payload.errors) ? payload.errors : [];
+  if (!errors.length) return head;
+  const details = errors.map(entry => `${entry.filename || entry.fileName || 'file'}: ${entry.error || entry.message || 'failed'}`);
+  return `${head} ${details.join('; ')}`;
 }
 
 export function enrichItem(libraryId, itemId, options = {}) {

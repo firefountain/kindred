@@ -58,3 +58,29 @@ test('sends the Authorization header when keyed', async () => {
   await plugin.search({ title: 'World War Z' });
   assert.equal(seen.headers.Authorization, 'secret');
 });
+
+test('does not call /books/ when there is no ISBN and no title', async () => {
+  let calls = 0;
+  const plugin = createIsbndbPlugin({
+    apiKey: 'k',
+    fetch: async () => { calls += 1; return { ok: true, json: async () => ({ books: [BOOK] }) }; },
+  });
+  assert.equal(buildIsbndbSearchUrl({}), null);
+  assert.deepEqual(await plugin.search({ authors: ['Max Brooks'] }), []);
+  assert.deepEqual(await plugin.search({ title: '   ' }), []);
+  assert.equal(calls, 0);
+});
+
+test('treats a 404 as an empty result rather than an error', async () => {
+  const plugin = createIsbndbPlugin({
+    apiKey: 'k',
+    fetch: async () => ({ ok: false, status: 404, json: async () => ({ errorMessage: 'Not Found' }) }),
+  });
+  assert.deepEqual(await plugin.search({ isbn: '9780307351937' }), []);
+
+  const failing = createIsbndbPlugin({
+    apiKey: 'k',
+    fetch: async () => ({ ok: false, status: 500, json: async () => ({}) }),
+  });
+  await assert.rejects(() => failing.search({ isbn: '9780307351937' }), /status 500/);
+});
