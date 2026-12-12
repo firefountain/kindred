@@ -5,11 +5,13 @@ import express from 'express';
 import { createAnnasProvider } from '@kindred/provider-annas-archive';
 import { createPublicationsProvider } from '@kindred/provider-publications';
 import { readConfig, writeConfig, readSession, createTelegramClient, scanChannels, downloadPdf, normalizeChannel } from '@kindred/source-telegram';
+import { createDiskCache } from './diskCache.js';
 import { createLocalStore } from './localStore.js';
 import { prepareReviewedBook } from './importPreparation.js';
 import { uploadBookToKindle } from './kindleMtp.js';
 
 const MAX_COVER_BYTES = 8 * 1024 * 1024;
+const DAY = 24 * 60 * 60_000;
 const JOB_TTL_MS = 24 * 60 * 60_000;
 
 function readSettings(dataDir) {
@@ -48,6 +50,7 @@ export function createStoreRouter(options = {}) {
   const lock = options.lock || (task => task());
   const upload = options.upload || uploadBookToKindle;
   const jobs = new Map();
+  const searches = options.searches || createDiskCache(path.join(dataDir, 'cache', 'searches'));
   let provider = null;
   let providerKey = null;
 
@@ -108,11 +111,20 @@ export function createStoreRouter(options = {}) {
     const query = String(req.query.q || '').trim();
     if (!query) return res.status(400).json({ error: 'q is required' });
     const page = Math.max(1, Number(req.query.page) || 1);
+    const key = `${query.toLowerCase().replace(/\s+/g, ' ')}:${page}`;
+    const kept = searches.get(key);
+    const saved = kept && { ...kept.value, savedAt: new Date(kept.at).toISOString() };
+    const fresh = req.query.fresh === '1';
+    // The backup source knows fewer books, so its answer is not kept as long.
+    const lifetime = kept?.value.source === 'annas-archive' ? 7 * DAY : DAY;
+    if (saved && !fresh && Date.now() - kept.at < lifetime) return res.json(saved);
     try {
-      const result = await getProvider().search(query, { page });
+      const result = await getProvider().search(query, { page, fresh });
+      if (result.results?.length) searches.set(key, result);
       return res.json(result);
     } catch (error) {
-      return res.status(502).json({ error: error.message });
+      // An old answer is better than none while the site is down.
+      return saved ? res.json({ ...saved, stale: true }) : res.status(502).json({ error: error.message });
     }
   });
 
@@ -147,7 +159,7 @@ export function createStoreRouter(options = {}) {
     setImmediate(async () => {
       job.status = 'downloading';
       try {
-        const cached = instance.findCached(md5);
+        const cached = instance.findCached(md5) || searches.values().flatMap(value => value.results || []).find(result => result.md5 === md5) || null;
         const downloaded = await instance.download(md5, cached);
         const result = await local.addBook({
           buffer: downloaded.buffer,

@@ -2,14 +2,17 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { KBookCover, KButton, KEmptyState } from '@kindred/ui';
-import { authorsLine, formatBytes, plural } from '../library/books.js';
+import { authorsLine, ago, formatBytes, plural } from '../library/books.js';
 
 const props = defineProps({ shelfItems: { type: Array, required: true }, find: { type: String, default: '' } });
 // `arrived` fires once a download has landed, so the shelf can be reloaded.
 const emit = defineEmits(['arrived', 'settings']);
 
 const status = ref({ configured: false, keyConfigured: false, reachable: false });
-const query = ref(props.find);
+// Coming back to the Store shows the last search again; the server has it saved.
+const LAST_SEARCH = 'kindred-store-search';
+const query = ref(props.find || sessionStorage.getItem(LAST_SEARCH) || '');
+const kept = ref(null); // set when the results are saved ones
 const searching = ref(false);
 const source = ref('');
 const results = ref([]);
@@ -127,16 +130,18 @@ async function importTelegram(hit) {
   } catch (error) { message.value = error.message; }
 }
 
-async function search() {
+async function search(fresh = false) {
   const q = query.value.trim();
   if (!q || searching.value) return;
   searching.value = true;
   message.value = '';
   try {
-    const payload = await call(`/search?q=${encodeURIComponent(q)}`);
+    const payload = await call(`/search?q=${encodeURIComponent(q)}${fresh ? '&fresh=1' : ''}`);
     results.value = payload.results || [];
     source.value = payload.source || '';
-  } catch (error) { message.value = error.message; results.value = []; }
+    kept.value = payload.savedAt ? { since: ago(payload.savedAt), stale: Boolean(payload.stale) } : null;
+    sessionStorage.setItem(LAST_SEARCH, q);
+  } catch (error) { message.value = error.message; results.value = []; kept.value = null; }
   finally { searching.value = false; }
 }
 
@@ -177,7 +182,7 @@ async function pollDownloads() {
 function startPolling() { if (!poller) poller = setInterval(pollDownloads, 1200); pollDownloads(); }
 function stopPolling() { clearInterval(poller); poller = null; }
 
-onMounted(() => { if (props.find) search(); loadStatus(); loadPublications(); loadTelegram(); startPolling(); });
+onMounted(() => { if (query.value) search(); loadStatus(); loadPublications(); loadTelegram(); startPolling(); });
 onBeforeUnmount(stopPolling);
 </script>
 
@@ -185,12 +190,13 @@ onBeforeUnmount(stopPolling);
   <div class="split">
     <main class="page">
       <h1>Store</h1>
-      <form class="search" @submit.prevent="search">
+      <form class="search" @submit.prevent="search()">
         <label class="searchbox"><Search :size="20" aria-hidden="true" /><input v-model="query" type="search" aria-label="Search the store" placeholder="Title, author or ISBN"></label>
         <KButton type="submit" variant="primary" :working="searching">{{ searching ? 'Searching' : 'Search' }}</KButton>
       </form>
       <div class="state k-muted">
-        <span role="status">{{ source && !searching ? `${plural(results.length, 'EPUB')} found` : status.reachable ? 'Connected to Anna’s Archive' : 'Anna’s Archive is not reachable right now' }}</span>
+        <span role="status">{{ searching ? 'Searching' : source ? `${plural(results.length, 'EPUB')} found${kept ? `, saved ${kept.since}` : ''}${kept?.stale ? '. Anna’s Archive did not answer just now' : ''}` : status.reachable ? 'Connected to Anna’s Archive' : 'Anna’s Archive is not reachable right now' }}</span>
+        <KButton v-if="kept && !searching" variant="ghost" @click="search(true)">Search again</KButton>
         <KButton v-if="!configured" variant="ghost" @click="emit('settings')">Add a member key for faster downloads</KButton>
       </div>
       <p v-if="message" class="k-alarm" role="alert">{{ message }}</p>

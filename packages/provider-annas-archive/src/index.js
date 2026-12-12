@@ -198,12 +198,12 @@ export function createAnnasProvider(options = {}) {
     },
     login,
     logout() { resetLogin(); },
-    async search(query, { page = 1 } = {}) {
+    async search(query, { page = 1, fresh = false } = {}) {
       const trimmed = String(query || '').trim();
       if (!trimmed) return { source: 'none', results: [] };
       const cacheKey = `${trimmed.toLowerCase()}:${page}`;
       const cached = searchCache.get(cacheKey);
-      if (cached && Date.now() - cached.at < SEARCH_TTL_MS) return cached.value;
+      if (!fresh && cached && Date.now() - cached.at < SEARCH_TTL_MS) return cached.value;
 
       let source = 'annas-archive';
       let results;

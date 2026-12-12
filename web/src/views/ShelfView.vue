@@ -28,7 +28,16 @@ const filters = [
   { id: 'off', label: 'Not on Kindle', test: item => !isOnKindle(item) },
   { id: 'missing', label: 'Missing details', test: isMissingDetails },
 ];
-const shown = computed(() => props.items.filter(filters.find(entry => entry.id === filter.value).test).filter(props.search));
+const kinds = [
+  { id: 'book', label: 'Books' },
+  { id: 'periodical', label: 'Periodicals' },
+  { id: 'document', label: 'Documents' },
+];
+const kind = ref('book');
+const inKind = item => item.type === kind.value || (!item.type && kind.value === 'book');
+const countKind = id => props.items.filter(item => (item.type || 'book') === id).length;
+const kindLabel = computed(() => kinds.find(entry => entry.id === kind.value).label.toLowerCase());
+const shown = computed(() => props.items.filter(inKind).filter(filters.find(entry => entry.id === filter.value).test).filter(props.search));
 const pickedBooks = computed(() => props.items.filter(item => props.picked.includes(item.id)));
 const sending = computed(() => Boolean(props.sendingId));
 // The drawn Kindle has room for twenty covers; the rest are counted.
@@ -54,7 +63,10 @@ function where(item) {
       <div class="page-head">
         <div class="filters">
           <h1>Shelf</h1>
-          <button v-for="entry in filters" :key="entry.id" type="button" class="filter" :aria-pressed="filter === entry.id" @click="filter = entry.id">{{ entry.label }} {{ items.filter(entry.test).length }}</button>
+          <div class="kinds" role="tablist" aria-label="Shelf category">
+            <button v-for="entry in kinds" :key="entry.id" type="button" class="kind" role="tab" :aria-selected="kind === entry.id" @click="kind = entry.id">{{ entry.label }} <span>{{ countKind(entry.id) }}</span></button>
+          </div>
+          <button v-for="entry in filters" :key="entry.id" type="button" class="filter" :aria-pressed="filter === entry.id" @click="filter = entry.id">{{ entry.label }} {{ items.filter(inKind).filter(entry.test).length }}</button>
         </div>
         <div class="actions">
           <input ref="addInput" type="file" accept=".epub,.zip" multiple hidden @change="emit('add', $event)">
@@ -69,7 +81,7 @@ function where(item) {
       <KEmptyState v-if="!items.length" title="Your shelf is empty" description="Add EPUB files, or a ZIP of them. You can also find books in the Store.">
         <template #actions><KButton variant="primary" @click="addInput.click()">Add books</KButton><KButton @click="emit('store')">Go to Store</KButton></template>
       </KEmptyState>
-      <KEmptyState v-else-if="!shown.length" title="No books here" :description="searching ? 'Nothing on your shelf matches that search.' : 'Every book on your shelf is sorted.'" />
+      <KEmptyState v-else-if="!shown.length" :title="`No ${kindLabel} here`" :description="searching ? 'Nothing matches that search.' : (kind === 'periodical' ? 'Newspapers and magazines you add land here.' : 'Nothing in this category yet.')" />
       <ul v-else class="shelf">
         <li v-for="item in shown" :key="item.id" :class="{ picked: picked.includes(item.id) }">
           <button
@@ -112,6 +124,10 @@ function where(item) {
 </template>
 
 <style scoped>
+.kinds { display: inline-flex; gap: 4px; padding: 3px; border: 1px solid var(--k-line, #d7d9d2); border-radius: 999px; }
+.kind { border: 0; background: none; border-radius: 999px; padding: 5px 12px; font-size: 13px; font-weight: 600; }
+.kind[aria-selected="true"] { background: var(--k-ink, #20211f); color: var(--k-on-mark, #fff); }
+.kind span { opacity: .65; }
 .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(164px, 50%), 1fr)); row-gap: 28px; margin: 24px -12px 0; }
 .shelf li { display: flex; flex-direction: column; min-width: 0; }
 .stand { display: flex; align-items: flex-end; height: 232px; padding: 0 12px; border: 0; border-bottom: 2px solid var(--k-ink); background: none; text-align: left; }

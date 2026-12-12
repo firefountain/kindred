@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 // `grey` is for books seen on the Kindle. `thumb` drops the words from the
 // fallback, for covers too small to read.
@@ -10,15 +10,19 @@ const props = defineProps({
   grey: Boolean,
   thumb: Boolean,
 });
-const failed = ref(false);
-watch(() => props.src, () => { failed.value = false; });
+// Kindred's server keeps copies of web covers. When it has none yet it says so at
+// once and fetches one for next time, and the browser loads the original.
+const attempts = computed(() => (/^https?:/i.test(props.src || '') ? [`/api/v1/covers?url=${encodeURIComponent(props.src)}`, props.src] : [props.src].filter(Boolean)));
+const attempt = ref(0);
+const address = computed(() => attempts.value[attempt.value]);
+watch(() => props.src, () => { attempt.value = 0; });
 // Open Library answers a missing cover with a 1x1 image instead of an error.
-function check(event) { if (event.target.naturalWidth < 2) failed.value = true; }
+function check(event) { if (event.target.naturalWidth < 2) attempt.value += 1; }
 </script>
 
 <template>
-  <span :class="['k-cover', { 'is-grey': grey, 'is-thumb': thumb, 'is-blank': !src || failed }]">
-    <img v-if="src && !failed" :src="src" alt="" loading="lazy" @load="check" @error="failed = true">
+  <span :class="['k-cover', { 'is-grey': grey, 'is-thumb': thumb, 'is-blank': !address }]">
+    <img v-if="address" :key="address" :src="address" alt="" loading="lazy" @load="check" @error="attempt += 1">
     <template v-else-if="!thumb">
       <span class="k-cover__title">{{ title || 'Untitled' }}</span>
       <span class="k-cover__author">{{ author || 'Unknown author' }}</span>

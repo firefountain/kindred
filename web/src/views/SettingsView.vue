@@ -1,8 +1,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { KButton } from '@kindred/ui';
-import { checkSources, forgetStoreKey, getSettings, getStoreStatus, hideSuggestion, moveBooksFolder, saveSettings, saveStoreKey } from '../api/settings.js';
-import { plural } from '../library/books.js';
+import { checkSources, clearCache, forgetStoreKey, getSettings, getStoreStatus, hideSuggestion, moveBooksFolder, saveSettings, saveStoreKey } from '../api/settings.js';
+import { formatBytes, plural } from '../library/books.js';
 import { saveTheme, savedTheme } from '../library/theme.js';
 
 const THEMES = [['system', 'Same as this computer'], ['light', 'Light'], ['dark', 'Dark']];
@@ -47,6 +47,7 @@ async function ask() {
 const setStoreKey = key => run('store', async () => {
   try { store.value = { ...store.value, ...await (key ? saveStoreKey(key) : forgetStoreKey()) }; } finally { keys.store = ''; }
 });
+const forget = () => run('cache', async () => { settings.value = await clearCache(); });
 const unhide = book => run('hidden', async () => { settings.value = await hideSuggestion(book, false); });
 const folder = ref(''); // typed, where there is no folder window
 const moved = ref('');
@@ -151,6 +152,10 @@ onMounted(load);
           <h3>Everything else</h3>
           <p class="k-data">{{ settings.dataDir }}</p>
           <p class="k-muted">Covers, settings, keys and Kindle backups. These stay put.</p>
+          <h3>Saved searches, details and covers</h3>
+          <p class="k-muted">{{ settings.cacheBytes ? `${formatBytes(settings.cacheBytes)} kept so pages open quickly.` : 'Nothing saved yet.' }} Clearing this does not touch your books.</p>
+          <KButton v-if="settings.cacheBytes" class="clear" :working="busy === 'cache'" :disabled="Boolean(busy)" @click="forget">{{ busy === 'cache' ? 'Clearing' : 'Clear' }}</KButton>
+          <p v-if="problem.about === 'cache'" class="k-alarm" role="alert">{{ problem.text }}</p>
         </div>
       </section>
     </template>
@@ -181,6 +186,7 @@ summary { min-height: 44px; line-height: 44px; font-weight: 600; cursor: pointer
 .files { display: flex; flex-direction: column; gap: 8px; }
 .files h3 { font-size: 16px; }
 .files h3:not(:first-child) { margin-top: 16px; }
+.clear { align-self: flex-start; }
 .files p:empty { display: none; }
 .k-data { overflow-wrap: anywhere; }
 </style>

@@ -46,3 +46,10 @@ test('compareRows takes ISBN, publisher and language from one source and ignores
   assert.deepEqual(compareRows({ isbn: '2' }, result).map(row => row.suggested), ['Norma', 'es']);
   assert.deepEqual(compareRows({ isbn: '1', publisher: 'ACE', language: 'eng' }, result), []);
 });
+
+test('ago says how old a saved search is', async () => {
+  const { ago } = await import('../src/library/books.js');
+  const now = Date.parse('2026-12-12T12:00:00Z');
+  assert.deepEqual(['2026-12-12T11:59:40Z', '2026-12-12T11:30:00Z', '2026-12-12T09:00:00Z', '2026-12-11T11:00:00Z', '2026-12-08T11:00:00Z'].map(date => ago(date, now)),
+    ['just now', '30 minutes ago', '3 hours ago', 'yesterday', '4 days ago']);
+});

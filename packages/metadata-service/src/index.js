@@ -99,6 +99,9 @@ export function createMetadataService(options = {}) {
     for (const id of options.off || []) registry.unregister(id);
   }
 
+  // `remember(providerId, query, ask)` may answer from what was kept earlier.
+  const remember = options.remember || ((_id, _query, ask) => ask());
+
   async function search(input, context = {}) {
     const query = input?.title ? { ...input, title: cleanLookupTitle(input.title, [input.authors || []].flat()) } : input;
     const startedAt = now();
@@ -109,7 +112,7 @@ export function createMetadataService(options = {}) {
 
         try {
           const results = typeof provider.search === 'function'
-            ? await provider.search(query, context)
+            ? await (context.fresh ? provider.search(query, context) : remember(provider.id, query, () => provider.search(query, context)))
             : [];
 
           return {

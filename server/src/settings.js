@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
+import { createDiskCache } from './diskCache.js';
 import { createMetadataService } from '@kindred/metadata-service';
 
 // Where book details may come from. `key` names the environment variable that
@@ -16,11 +17,28 @@ const SOURCES = [
   { id: 'crossref', name: 'Crossref', about: 'Academic books and papers.', on: false },
 ];
 const byId = new Map(SOURCES.map(source => [source.id, source]));
+const DAY = 24 * 60 * 60_000;
 const CHECK_BOOK = { title: 'Frankenstein', authors: ['Mary Shelley'] };
 
 export function createSettings(dataDir, { env = process.env, createService = createMetadataService } = {}) {
   const file = path.join(dataDir, 'settings.json');
   const listeners = [];
+  const cacheDir = path.join(dataDir, 'cache');
+  const caches = {
+    details: createDiskCache(path.join(cacheDir, 'details')),
+    searches: createDiskCache(path.join(cacheDir, 'searches')),
+    covers: createDiskCache(path.join(cacheDir, 'covers'), { maxBytes: 300 * 1024 * 1024 }),
+  };
+  // Each source's answer is kept on its own, so one that failed is asked again
+  // while the others are not. "Not found" is only believed for a day.
+  async function remember(id, query, ask) {
+    const key = JSON.stringify([id, query]);
+    const kept = caches.details.get(key);
+    if (kept && Date.now() - kept.at < (kept.value.length ? 30 : 1) * DAY) return kept.value;
+    const results = await ask();
+    if (Array.isArray(results)) caches.details.set(key, results);
+    return results;
+  }
   let service = null;
 
   function read() {
@@ -66,6 +84,7 @@ export function createSettings(dataDir, { env = process.env, createService = cre
     const timeoutMs = Number(env.METADATA_TIMEOUT_MS) || 8000;
     const keyed = id => ({ apiKey: keyOf(byId.get(id), saved), timeoutMs });
     service = createService({
+      remember,
       openLibrary: { application: env.OPEN_LIBRARY_APPLICATION || 'Kindred', contact: env.OPEN_LIBRARY_CONTACT || '', timeoutMs },
       googleBooks: keyed('googleBooks'),
       isbnDb: keyed('isbnDb'),
@@ -82,7 +101,7 @@ export function createSettings(dataDir, { env = process.env, createService = cre
   };
 
   async function check() {
-    const { providers } = await metadata.search(CHECK_BOOK);
+    const { providers } = await metadata.search(CHECK_BOOK, { fresh: true });
     return providers.map(({ providerId, resultCount, error }) => ({ id: providerId, ok: !error, found: resultCount, error: error?.message || '' }));
   }
 
@@ -93,7 +112,13 @@ export function createSettings(dataDir, { env = process.env, createService = cre
     update({ hidden: [...hidden().filter(book => !same(book)), ...(on ? [{ title, authors }] : [])] });
   }
 
-  return { file, hidden, hide, booksDir: () => read().booksDir, sources, update, metadata, check };
+  const cacheBytes = () => Object.values(caches).reduce((sum, cache) => sum + cache.size(), 0);
+  function clearCaches() {
+    for (const cache of Object.values(caches)) cache.clear();
+    for (const listener of listeners) listener();
+  }
+
+  return { file, caches, cacheBytes, clearCaches, hidden, hide, booksDir: () => read().booksDir, sources, update, metadata, check };
 }
 
 // The Mac's own folder window. Resolves to '' when the person cancels.
@@ -127,6 +152,7 @@ export function createSettingsRouter(settings, { local, pickFolder = process.pla
     sources: settings.sources(),
     dataDir: path.dirname(settings.file),
     hidden: settings.hidden(),
+    cacheBytes: settings.cacheBytes(),
     booksDir: local?.booksDir() || '',
     canPickFolder: Boolean(pickFolder),
   });
@@ -158,6 +184,10 @@ export function createSettingsRouter(settings, { local, pickFolder = process.pla
     const isText = value => typeof value === 'string' && value.length > 0 && value.length <= 500;
     if (!isText(title) || !Array.isArray(authors) || authors.length > 10 || !authors.every(isText) || typeof hidden !== 'boolean') return res.status(400).json({ error: 'Which book to hide is not clear' });
     settings.hide({ title, authors }, hidden);
+    return res.json(view());
+  }));
+  router.delete('/cache', answer((_req, res) => {
+    settings.clearCaches();
     return res.json(view());
   }));
   router.post('/check', answer(async (_req, res) => res.json({ results: await settings.check() })));

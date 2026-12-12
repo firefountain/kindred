@@ -40,6 +40,12 @@ export function plural(count, word) {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
+export function ago(date, now = Date.now()) {
+  const minutes = (new Date(date) - now) / 60_000;
+  const [value, unit] = minutes > -60 ? [minutes, 'minute'] : minutes > -1440 ? [minutes / 60, 'hour'] : [minutes / 1440, 'day'];
+  return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.ceil(value) || 0, unit).replace('this minute', 'just now');
+}
+
 export function isFieldChanged(saved, item, field) {
   const value = source => JSON.stringify(source?.[field] ?? '');
   const empty = text => (text === '[]' ? '""' : text);

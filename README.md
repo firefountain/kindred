@@ -47,6 +47,8 @@ Details come from Open Library, Apple Books (descriptions, genres, covers) and W
 
 Each book's page suggests what to read next: the rest of its series, more by the author, and similar books ranked by the uncommon topics they share. These come from Open Library, leave out books you already have, and link to a Store search. **For you** combines them across your whole library. Its first run takes about four seconds a book; answers are then kept for a month in `recommendations.json` in the data folder. **Hide** drops a suggestion for good; Settings lists hidden books and can bring them back.
 
+Store searches (a week), each source's book details (a month) and web covers are kept in `cache/` in the data folder, up to about 400 MB with the oldest dropped first. A saved search says how old it is and offers **Search again**; if the site is down, the last saved answer is shown. Settings can clear all of it.
+
 ### Design language
 
 The app is ink on grey and the books bring the colour. Colours, type and shapes are the `--k-*` tokens in `packages/ui/src/styles.css`, which also states the rules for using them; light and dark follow the system setting. Run `pnpm --filter kindred-web design` to see the components. The original design canvas (screens, foundations and components) is kept as source in `docs/design`; it is a snapshot from the Claude Design canvas and needs that canvas to render.

@@ -17,6 +17,7 @@ import { expandBookUploads, ARCHIVE_EXTENSIONS } from './archiveIntake.js';
 import { prepareReviewedBook, matchReviewedMetadata } from './importPreparation.js';
 import { plainText, enrichLibraryItem, searchMetadataForItem, useMetadataService } from './enrichment.js';
 import { createLibraryRecommender, createRecommender } from '@kindred/metadata-service';
+import { createCoverHandler } from './coverCache.js';
 import { createSettings, createSettingsRouter } from './settings.js';
 
 const PORT = Number(process.env.PORT || 4311);
@@ -826,7 +827,8 @@ export function createApp(options = {}) {
   // race on two separate in-memory instances over the same JSON file.
   app.use('/api/v2/metadata', createMetadataRouter({ store, service: settings.metadata }));
   app.use('/api/v1/settings', createSettingsRouter(settings, { local }));
-  app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, lock: withMtpLock, upload: kindle.uploadBookToKindle }));
+  app.get('/api/v1/covers', createCoverHandler(settings.caches.covers));
+  app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, searches: settings.caches.searches, lock: withMtpLock, upload: kindle.uploadBookToKindle }));
 
   return { app, store, jobs, dataDir: DATA_DIR, security, withMtpLock };
 }
