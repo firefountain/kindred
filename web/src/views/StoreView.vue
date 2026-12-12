@@ -4,12 +4,12 @@ import { Search } from 'lucide-vue-next';
 import { KBookCover, KButton, KEmptyState } from '@kindred/ui';
 import { authorsLine, formatBytes, plural } from '../library/books.js';
 
-const props = defineProps({ shelfItems: { type: Array, required: true } });
+const props = defineProps({ shelfItems: { type: Array, required: true }, find: { type: String, default: '' } });
 // `arrived` fires once a download has landed, so the shelf can be reloaded.
 const emit = defineEmits(['arrived', 'settings']);
 
 const status = ref({ configured: false, keyConfigured: false, reachable: false });
-const query = ref('');
+const query = ref(props.find);
 const searching = ref(false);
 const source = ref('');
 const results = ref([]);
@@ -22,6 +22,7 @@ const telegram = ref({ configured: false, channels: [] });
 const channelInput = ref('');
 const scanning = ref(false);
 const telegramHits = ref([]);
+const printDate = ref(new Date().toISOString().slice(0, 10));
 const building = ref('');
 let poller = null;
 
@@ -87,7 +88,7 @@ async function buildPrint(edition) {
   building.value = edition.id;
   message.value = `Downloading “${edition.name}” print edition… (may take a minute)`;
   try {
-    const payload = await call(`/publications/print/${edition.id}/build`, { method: 'POST', body: JSON.stringify({}) });
+    const payload = await call(`/publications/print/${edition.id}/build`, { method: 'POST', body: JSON.stringify({ date: printDate.value }) });
     message.value = `Added “${payload.edition.title}” (${payload.edition.count} pages) to Library › Periodicals.`;
   } catch (error) {
     message.value = error.message;
@@ -176,7 +177,7 @@ async function pollDownloads() {
 function startPolling() { if (!poller) poller = setInterval(pollDownloads, 1200); pollDownloads(); }
 function stopPolling() { clearInterval(poller); poller = null; }
 
-onMounted(() => { loadStatus(); loadPublications(); loadTelegram(); startPolling(); });
+onMounted(() => { if (props.find) search(); loadStatus(); loadPublications(); loadTelegram(); startPolling(); });
 onBeforeUnmount(stopPolling);
 </script>
 

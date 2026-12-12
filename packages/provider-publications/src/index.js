@@ -24,8 +24,8 @@ export const PRINT_EDITIONS = Object.freeze([
 ]);
 
 const MAX_PAGES = 160;
-const FIRST_PAGE_WIDTH = 1400;
-const PAGE_WIDTH = 660;
+const FIRST_PAGE_WIDTH = 2000;
+const PAGE_WIDTH = 664;
 const IMAGE_BASE = 'https://i.prcdn.co/img';
 
 const MAX_ARTICLES = 15;

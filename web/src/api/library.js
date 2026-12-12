@@ -135,3 +135,8 @@ export function startEnrichmentJob(libraryId, body = { onlyMissing: true }, opti
 export function getJob(id, options = {}) {
   return apiRequest(`/api/v1/jobs/${id}`, { signal: options.signal, fetch: options.fetch });
 }
+
+// Returns { series, author, similar }, or { off: true } when Open Library is switched off.
+export function getRecommendations(libraryId, itemId) {
+  return apiRequest(`/api/v1/libraries/${libraryId}/items/${itemId}/recommendations`);
+}

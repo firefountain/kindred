@@ -7,7 +7,7 @@ import { createMetadataService } from '@kindred/metadata-service';
 // Where book details may come from. `key` names the environment variable that
 // can supply a key in place of one saved here.
 const SOURCES = [
-  { id: 'openLibrary', name: 'Open Library', about: 'Titles, authors, publishers and ISBNs.', on: true },
+  { id: 'openLibrary', name: 'Open Library', about: 'Titles, authors, publishers, ISBNs and what to read next.', on: true },
   { id: 'appleBooks', name: 'Apple Books', about: 'Descriptions, genres and covers.', on: true },
   { id: 'wikidata', name: 'Wikidata', about: 'Series names and numbers.', on: true },
   { id: 'googleBooks', name: 'Google Books', about: 'A second opinion on most details. Needs a free key.', on: true, key: 'GOOGLE_BOOKS_API_KEY', keyUrl: 'https://developers.google.com/books/docs/v1/using#APIKey' },

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { Search, Settings } from 'lucide-vue-next';
 import { KButton, KEmptyState } from '@kindred/ui';
 import ConfirmDialog from './components/ConfirmDialog.vue';
@@ -40,6 +40,7 @@ const sendingId = ref('');
 const failedId = ref('');
 const removingId = ref('');
 const dialog = ref(null);
+const storeQuery = ref(''); // a search the Store runs as it opens
 
 const changes = computed(() => (selected.value ? changedFields(saved.value, selected.value).length : 0));
 const isShelfId = id => shelves.value.some(shelf => shelf.id === id);
@@ -96,6 +97,12 @@ async function show(next) {
   if (view.value !== next) filter.value = '';
   view.value = next;
   window.scrollTo(0, 0);
+}
+async function findInStore(query) {
+  storeQuery.value = query;
+  await show('store');
+  await nextTick(); // the Store has read it by now
+  storeQuery.value = ''; // only for this visit
 }
 async function reloadShelf() {
   await openLibrary(activeLibraryId.value, false);
@@ -333,6 +340,7 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     :key="selected.id"
     :item="selected"
     :saved="saved"
+    :library-id="editingLibraryId"
     :changes="changes"
     :from-shelf="isShelfId(editingLibraryId)"
     :on-shelf="isShelfId(editingLibraryId) || isOnShelf(selected, items)"
@@ -348,8 +356,9 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     @compare="compare"
     @send="sendBooks([saved], editingLibraryId)"
     @remove="removeFromKindle(saved)"
+    @store="findInStore"
   />
-  <StoreView v-else-if="view === 'store'" :shelf-items="items" @arrived="reloadShelf" @settings="show('settings')" />
+  <StoreView v-else-if="view === 'store'" :shelf-items="items" :find="storeQuery" @arrived="reloadShelf" @settings="show('settings')" />
   <SettingsView v-else-if="view === 'settings'" />
   <KindleView
     v-else-if="view === 'kindle'"

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { ChevronLeft } from 'lucide-vue-next';
 import { KBookCover, KButton, KPairMark } from '@kindred/ui';
+import { getRecommendations } from '../api/library.js';
 import { authorsLine, formatBytes, isFieldChanged, isKindleFolder, plural, sourceName } from '../library/books.js';
 
 // `item` is the reactive draft owned by App and edited in place; `saved` is the
@@ -9,6 +10,7 @@ import { authorsLine, formatBytes, isFieldChanged, isKindleFolder, plural, sourc
 const props = defineProps({
   item: { type: Object, required: true },
   saved: { type: Object, required: true },
+  libraryId: { type: String, required: true },
   changes: { type: Number, required: true },
   fromShelf: Boolean,
   onShelf: Boolean,
@@ -18,7 +20,7 @@ const props = defineProps({
   sending: Boolean,
   removing: Boolean,
 });
-const emit = defineEmits(['back', 'save', 'undo', 'find', 'compare', 'send', 'remove']);
+const emit = defineEmits(['back', 'save', 'undo', 'find', 'compare', 'send', 'remove', 'store']);
 
 const TYPES = [['book', 'Book'], ['periodical', 'Periodical'], ['dictionary', 'Dictionary'], ['document', 'Document']];
 const FIELDS = [
@@ -56,6 +58,28 @@ function source(key) {
   if (value == null || value === '' || (Array.isArray(value) && !value.length)) return '';
   return sourceName(props.item.metadataSource?.[key]) || 'From the file';
 }
+
+// What to read next. Looked up when the book opens; takes a few seconds the first time.
+const next = ref({ loading: false, error: '', off: false, groups: [] });
+const nextCount = computed(() => next.value.groups.reduce((sum, group) => sum + group.books.length, 0));
+const nextCovers = computed(() => next.value.groups.flatMap(group => group.books).filter(book => book.coverUrl).slice(0, 4));
+async function loadNext() {
+  if (props.saved.type !== 'book' || !props.saved.title) return;
+  next.value = { loading: true, error: '', off: false, groups: [] };
+  try {
+    const { off = false, series, author, similar } = await getRecommendations(props.libraryId, props.saved.id);
+    const groups = off ? [] : [
+      { id: 'series', title: `More in ${series.name}`, books: series.books },
+      { id: 'author', title: `More by ${author.name.split(', ').reverse().join(' ')}`, books: author.books },
+      { id: 'similar', title: similar.genre ? `Well liked in ${similar.genre}` : 'Similar books', books: similar.books },
+    ].filter(group => group.books.length);
+    next.value = { loading: false, error: '', off, groups };
+  } catch (error) { next.value = { loading: false, error: error.message, off: false, groups: [] }; }
+}
+// The page is rebuilt for each book, and better details make for better suggestions.
+watch(() => JSON.stringify([props.saved.title, props.saved.authors, props.saved.tags]), loadNext, { immediate: true });
+const nextSection = ref(null);
+function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoView(); }
 </script>
 
 <template>
@@ -79,6 +103,10 @@ function source(key) {
       <div class="main">
         <h1 class="k-book-title">{{ item.title || 'Untitled' }}</h1>
         <p class="byline k-muted">{{ authorsLine(item) || 'No author yet' }}</p>
+        <button v-if="nextCount" type="button" class="peek" @click="showNext">
+          <span v-for="book in nextCovers" :key="book.id" class="mini" aria-hidden="true"><KBookCover :src="book.coverUrl" thumb /></span>
+          <span>{{ plural(nextCount, 'book') }} to read next</span>
+        </button>
         <form id="book-form" @submit.prevent="emit('save')">
           <div class="field">
             <label for="f-type">Type</label>
@@ -105,6 +133,26 @@ function source(key) {
         </form>
       </div>
     </div>
+
+    <section v-if="saved.type === 'book'" ref="nextSection" class="next" tabindex="-1" aria-labelledby="next-title">
+      <h2 id="next-title">Read next</h2>
+      <p class="k-muted" role="status">{{ next.loading ? 'Looking for books like this one.' : next.off ? 'Suggestions come from Open Library, which is switched off in Settings.' : !next.error && !nextCount ? 'No suggestions yet. Filling in the author and tags gives Kindred more to go on.' : '' }}</p>
+      <p v-if="next.error" class="k-alarm" role="alert">{{ next.error }} <KButton variant="ghost" @click="loadNext">Try again</KButton></p>
+      <template v-for="group in next.groups" :key="group.id">
+        <h3>{{ group.title }}</h3>
+        <ul>
+          <li v-for="book in group.books" :key="book.id">
+            <a :href="book.url" target="_blank" rel="noreferrer">
+              <span class="cover"><KBookCover :src="book.coverUrl" :title="book.title" :author="authorsLine(book)" /></span>
+              <span class="k-book-title">{{ book.title }}</span>
+            </a>
+            <p v-if="group.id === 'similar'">{{ authorsLine(book) }}</p>
+            <p v-if="book.why" class="k-muted">{{ book.why }}</p>
+            <KButton :aria-label="`Find ${book.title} in the Store`" @click="emit('store', `${book.title} ${book.authors[0] || ''}`.trim())">Find in Store</KButton>
+          </li>
+        </ul>
+      </template>
+    </section>
   </main>
   <div v-if="dirty || saving" class="savebar"><div>
     <span aria-live="polite"><strong>{{ plural(changes, 'change') }} not saved.</strong> <span class="k-muted">{{ fromShelf ? 'Saving updates your shelf copy only.' : 'Saving also updates the Kindle catalogue.' }}</span></span>
@@ -113,6 +161,20 @@ function source(key) {
 </template>
 
 <style scoped>
+.peek { display: flex; align-items: center; gap: 6px; min-height: 44px; margin: -12px 0 24px; padding: 0; border: 0; background: none; font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+.mini { width: 36px; }
+.mini + span:not(.mini) { margin-left: 8px; }
+.next { margin-top: 56px; padding-top: 24px; border-top: 2px solid var(--k-ink); scroll-margin-top: 80px; outline: 0; }
+.next > p:empty { display: none; }
+.next h3 { margin: 28px 0 14px; font-size: 18px; }
+.next ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 28px 24px; }
+.next li { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 14px; }
+.next a { display: flex; flex-direction: column; gap: 10px; color: inherit; text-decoration: none; font-size: 16px; line-height: 1.25; overflow-wrap: anywhere; }
+.next a:hover .k-book-title { text-decoration: underline; text-underline-offset: 4px; }
+.next .cover { display: flex; align-items: flex-end; height: 210px; border-bottom: 2px solid var(--k-ink); font-size: 13px; }
+.next .cover .k-cover { max-width: 136px; max-height: 208px; }
+.next li p:last-of-type { margin-bottom: 6px; }
+.next li .k-button { margin-top: auto; align-self: flex-start; }
 .book { max-width: 1180px; padding-top: 24px; }
 .layout { display: flex; flex-wrap: wrap; gap: 36px 64px; padding-top: 16px; }
 .side { flex: 1 1 280px; max-width: 320px; display: flex; flex-direction: column; gap: 20px; }
