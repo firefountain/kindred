@@ -33,6 +33,9 @@ importers:
       '@kindred/plugin-core':
         specifier: workspace:*
         version: link:../plugin-core
+      '@kindred/provider-annas-metadata':
+        specifier: workspace:*
+        version: link:../provider-annas-metadata
       '@kindred/provider-crossref':
         specifier: workspace:*
         version: link:../provider-crossref
@@ -50,6 +53,17 @@ importers:
         version: link:../provider-open-library
 
   packages/plugin-core: {}
+
+  packages/provider-annas-archive: {}
+
+  packages/provider-annas-metadata:
+    dependencies:
+      '@kindred/metadata-core':
+        specifier: workspace:*
+        version: link:../metadata-core
+      '@kindred/plugin-core':
+        specifier: workspace:*
+        version: link:../plugin-core
 
   packages/provider-crossref:
     dependencies:
@@ -113,6 +127,9 @@ importers:
       '@kindred/metadata-service':
         specifier: workspace:*
         version: link:../packages/metadata-service
+      '@kindred/provider-annas-archive':
+        specifier: workspace:*
+        version: link:../packages/provider-annas-archive
       adm-zip:
         specifier: ^0.5.16
         version: 0.5.18

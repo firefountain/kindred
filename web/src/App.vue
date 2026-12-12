@@ -18,6 +18,7 @@ const {
 // UI-local state (selection, inspector, import review).
 const selected = ref(null);
 const activeType = ref('book');
+const view = ref('library');
 const filter = ref('');
 const saving = ref(false);
 const metadataLoading = ref(false);
@@ -53,6 +54,10 @@ function choose(item) {
   selected.value = clone(item);
   inspectorOpen.value = false;
   metadataStore.clear();
+}
+function editLocal(item) {
+  activeLibraryId.value = 'lib_local';
+  choose(item);
 }
 function closeEditor() {
   selected.value = null;
@@ -190,16 +195,17 @@ onMounted(loadLibraries);
     <aside class="sidebar">
       <div class="brand"><div class="logo"><BookOpen :size="22" /></div><div><strong>Kindred</strong><span>API-first library manager</span></div></div>
       <div class="library-picker"><label>Library</label><select v-model="activeLibraryId" @change="openLibrary(activeLibraryId)"><option v-for="lib in libraries" :key="lib.id" :value="lib.id">{{ lib.name }} · {{ lib.itemCount }}</option></select></div>
-      <nav><button v-for="type in types" :key="type.id" :class="{ 'nav-active': activeType === type.id }" @click="activeType = type.id"><component :is="type.icon" :size="18" /> {{ type.label }} <span>{{ counts[type.id] || 0 }}</span></button><button><Tags :size="18" /> Tags <span>{{ tagsCount }}</span></button></nav>
+      <nav><button :class="{ 'nav-active': view === 'store' }" @click="view = 'store'"><ShoppingBag :size="18" /> Store</button><button v-for="type in types" :key="type.id" :class="{ 'nav-active': view === 'library' && activeType === type.id }" @click="view = 'library'; activeType = type.id"><component :is="type.icon" :size="18" /> {{ type.label }} <span>{{ counts[type.id] || 0 }}</span></button><button><Tags :size="18" /> Tags <span>{{ tagsCount }}</span></button></nav>
       <div class="device" :class="{ online: device.connected || activeLibrary }"><div class="device-icon"><Cable v-if="device.connected" :size="20"/><HardDrive v-else :size="20"/></div><div><strong>{{ activeLibrary?.name || 'No saved library' }}</strong><span>{{ device.connected ? `Connected · ${device.objectCount || 0} objects` : (activeLibrary ? `Offline · ${activeLibrary.itemCount || items.length} saved items` : 'Scan a Kindle once') }}</span></div></div>
     </aside>
 
     <main>
-      <header><div><h1>{{ activeLabel }}</h1><p>{{ activeLibrary ? `${activeLibrary.name} · available offline` : 'Scan a Kindle to create a remembered library.' }}</p></div><div class="header-actions"><input ref="addBooksInput" type="file" accept=".epub,.mobi,.azw,.azw3,.pdf,.kfx" multiple hidden @change="addBooks" /><input ref="goodreadsInput" type="file" accept=".csv,text/csv" hidden @change="importGoodreads" /><button v-if="activeLibrary" class="primary" :disabled="addingBooks || loading" @click="addBooksInput?.click()"><UploadCloud :size="17" :class="{ spin: addingBooks }" /> {{ addingBooks ? 'Adding…' : 'Add books' }}</button><button v-if="activeLibrary" class="secondary" :disabled="goodreadsImporting" @click="goodreadsInput?.click()"><UploadCloud :size="17" /> {{ goodreadsImporting ? 'Importing…' : 'Import Goodreads export' }}</button><button v-if="activeLibrary" class="secondary" :disabled="syncing || loading" @click="syncMetadataToKindle"><UploadCloud :size="17" :class="{ spin: syncing }" /> {{ syncing ? 'Syncing…' : 'Sync Calibre catalogue' }}</button><button v-if="activeLibrary" class="secondary" :disabled="enriching" @click="enrichMissing"><Sparkles :size="17" :class="{ spin: enriching }" /> {{ enriching ? `${enrichmentJob.current}/${enrichmentJob.total}` : 'Fill metadata holes' }}</button><button class="secondary" @click="scanKindle"><RefreshCw :size="17" :class="{ spin: loading }" /> {{ loading ? 'Scanning…' : 'Scan Kindle' }}</button></div></header>
-      <section class="toolbar"><label><Search :size="18"/><input v-model="filter" :placeholder="`Search ${activeLabel.toLowerCase()}, authors, tags…`" /></label><div class="summary"><span>{{ filtered.length }} items</span><span>{{ formatCount }} formats</span></div></section>
-      <section v-if="!activeLibrary" class="empty"><div><Cable :size="38"/><h2>No saved library yet</h2><p>Connect and unlock a Kindle, close OpenMTP, then scan it once. Kindred will remember it afterwards.</p><p v-if="scanMessage"><code>{{ scanMessage }}</code></p></div></section>
-      <section v-else-if="!filtered.length" class="empty"><div><Database :size="38"/><h2>No {{ activeLabel.toLowerCase() }} found</h2><p>The resolver found nothing in this category.</p></div></section>
-      <section v-else class="grid"><button v-for="item in filtered" :key="item.id" class="book-card" @click="choose(item)"><div class="cover" :style="item.coverUrl ? { backgroundImage: `url(${item.coverUrl})` } : {}"><BookOpen v-if="!item.coverUrl" :size="28"/><span>{{ item.format }}</span></div><div class="book-info"><h3>{{ item.title }}</h3><p>{{ item.authors?.join(', ') || (item.asin ? `ASIN ${item.asin}` : 'Metadata not extracted yet') }}</p><div class="chips"><span v-for="tag in (item.tags || []).slice(0, 2)" :key="tag">{{ tag }}</span><small>{{ formatBytes(item.size) }}</small></div></div></button></section>
+      <StoreView v-if="view === 'store'" @edit="editLocal" />
+      <header v-if="view === 'library'"><div><h1>{{ activeLabel }}</h1><p>{{ activeLibrary ? `${activeLibrary.name} · available offline` : 'Scan a Kindle to create a remembered library.' }}</p></div><div class="header-actions"><input ref="addBooksInput" type="file" accept=".epub,.mobi,.azw,.azw3,.pdf,.kfx" multiple hidden @change="addBooks" /><input ref="goodreadsInput" type="file" accept=".csv,text/csv" hidden @change="importGoodreads" /><button v-if="activeLibrary" class="primary" :disabled="addingBooks || loading" @click="addBooksInput?.click()"><UploadCloud :size="17" :class="{ spin: addingBooks }" /> {{ addingBooks ? 'Adding…' : 'Add books' }}</button><button v-if="activeLibrary" class="secondary" :disabled="goodreadsImporting" @click="goodreadsInput?.click()"><UploadCloud :size="17" /> {{ goodreadsImporting ? 'Importing…' : 'Import Goodreads export' }}</button><button v-if="activeLibrary" class="secondary" :disabled="syncing || loading" @click="syncMetadataToKindle"><UploadCloud :size="17" :class="{ spin: syncing }" /> {{ syncing ? 'Syncing…' : 'Sync Calibre catalogue' }}</button><button v-if="activeLibrary" class="secondary" :disabled="enriching" @click="enrichMissing"><Sparkles :size="17" :class="{ spin: enriching }" /> {{ enriching ? `${enrichmentJob.current}/${enrichmentJob.total}` : 'Fill metadata holes' }}</button><button class="secondary" @click="scanKindle"><RefreshCw :size="17" :class="{ spin: loading }" /> {{ loading ? 'Scanning…' : 'Scan Kindle' }}</button></div></header>
+      <section v-if="view === 'library'" class="toolbar"><label><Search :size="18"/><input v-model="filter" :placeholder="`Search ${activeLabel.toLowerCase()}, authors, tags…`" /></label><div class="summary"><span>{{ filtered.length }} items</span><span>{{ formatCount }} formats</span></div></section>
+      <section v-if="view === 'library' && !activeLibrary" class="empty"><div><Cable :size="38"/><h2>No saved library yet</h2><p>Connect and unlock a Kindle, close OpenMTP, then scan it once. Kindred will remember it afterwards.</p><p v-if="scanMessage"><code>{{ scanMessage }}</code></p></div></section>
+      <section v-else-if="view === 'library' && !filtered.length" class="empty"><div><Database :size="38"/><h2>No {{ activeLabel.toLowerCase() }} found</h2><p>The resolver found nothing in this category.</p></div></section>
+      <section v-else-if="view === 'library'" class="grid"><button v-for="item in filtered" :key="item.id" class="book-card" @click="choose(item)"><div class="cover" :style="item.coverUrl ? { backgroundImage: `url(${item.coverUrl})` } : {}"><BookOpen v-if="!item.coverUrl" :size="28"/><span>{{ item.format }}</span></div><div class="book-info"><h3>{{ item.title }}</h3><p>{{ item.authors?.join(', ') || (item.asin ? `ASIN ${item.asin}` : 'Metadata not extracted yet') }}</p><div class="chips"><span v-for="tag in (item.tags || []).slice(0, 2)" :key="tag">{{ tag }}</span><small>{{ formatBytes(item.size) }}</small></div></div></button></section>
     </main>
 
     <ImportReviewModal

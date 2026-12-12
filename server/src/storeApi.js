@@ -1,0 +1,197 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import { createAnnasProvider } from '@kindred/provider-annas-archive';
+import { createLocalStore } from './localStore.js';
+import { prepareReviewedBook } from './importPreparation.js';
+import { uploadBookToKindle } from './kindleMtp.js';
+
+const MAX_COVER_BYTES = 8 * 1024 * 1024;
+const JOB_TTL_MS = 24 * 60 * 60_000;
+
+function readSettings(dataDir) {
+  try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'annas.json'), 'utf8')); }
+  catch { return {}; }
+}
+
+function writeSettings(dataDir, settings) {
+  const file = path.join(dataDir, 'annas.json');
+  fs.writeFileSync(file, JSON.stringify(settings, null, 2), { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
+}
+
+async function fetchImage(url) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(12_000) });
+  if (!response.ok) throw new Error(`Cover returned ${response.status}`);
+  const type = response.headers.get('content-type') || '';
+  if (type && !/^image\//i.test(type)) throw new Error(`Cover is ${type}`);
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.byteLength > MAX_COVER_BYTES) throw new Error('Cover is too large');
+  return buffer;
+}
+
+function publicJob(job) {
+  const { id, status, md5, title, source, error, itemId, createdAt } = job;
+  return { id, status, md5, title, source, error, itemId, createdAt };
+}
+
+export function createStoreRouter(options = {}) {
+  const dataDir = options.dataDir;
+  const store = options.store;
+  if (!dataDir || !store) throw new Error('dataDir and store are required');
+
+  const local = options.local || createLocalStore(store, { dataDir, fetchImage });
+  const lock = options.lock || (task => task());
+  const upload = options.upload || uploadBookToKindle;
+  const jobs = new Map();
+  let provider = null;
+  let providerKey = null;
+
+  function settings() { return readSettings(dataDir); }
+
+  function getProvider() {
+    if (options.provider) return options.provider;
+    const configured = process.env.KINDRED_ANNAS_KEY || settings().key || '';
+    if (provider && configured === providerKey) return provider;
+    providerKey = configured;
+    provider = createAnnasProvider({ dataDir, key: configured });
+    return provider;
+  }
+
+  function pruneJobs() {
+    const cutoff = Date.now() - JOB_TTL_MS;
+    for (const [id, job] of jobs.entries()) {
+      if (Date.parse(job.createdAt) < cutoff) jobs.delete(id);
+    }
+  }
+
+  const router = express.Router();
+  router.use(express.json({ limit: '256kb' }));
+
+  router.get('/status', async (_req, res) => {
+    try {
+      const status = await getProvider().status();
+      const shelf = store.get(local.shelfId);
+      return res.json({ ...status, keyConfigured: Boolean(process.env.KINDRED_ANNAS_KEY || settings().key), shelfItems: shelf?.items?.length || 0 });
+    } catch (error) {
+      return res.status(502).json({ error: error.message });
+    }
+  });
+
+  router.put('/key', async (req, res) => {
+    const key = String(req.body?.key || '').trim();
+    if (!key) return res.status(400).json({ error: 'A secret key is required' });
+    writeSettings(dataDir, { ...settings(), key });
+    provider = null;
+    providerKey = null;
+    try {
+      const instance = getProvider();
+      await instance.login();
+      return res.json({ ...(await instance.status()), keyConfigured: true });
+    } catch (error) {
+      return res.status(401).json({ error: error.message, keyConfigured: true });
+    }
+  });
+
+  router.delete('/key', (_req, res) => {
+    writeSettings(dataDir, { ...settings(), key: '' });
+    provider = null;
+    providerKey = null;
+    return res.json({ keyConfigured: false });
+  });
+
+  router.get('/search', async (req, res) => {
+    const query = String(req.query.q || '').trim();
+    if (!query) return res.status(400).json({ error: 'q is required' });
+    const page = Math.max(1, Number(req.query.page) || 1);
+    try {
+      const result = await getProvider().search(query, { page });
+      return res.json(result);
+    } catch (error) {
+      return res.status(502).json({ error: error.message });
+    }
+  });
+
+  router.get('/media/:file', (req, res) => {
+    const file = path.basename(String(req.params.file));
+    for (const directory of [path.join(dataDir, 'covers'), path.join(dataDir, 'local-books')]) {
+      const candidate = path.join(directory, file);
+      if (fs.existsSync(candidate)) return res.sendFile(candidate);
+    }
+    return res.status(404).json({ error: 'Not found' });
+  });
+
+  router.post('/downloads', (req, res) => {
+    const instance = getProvider();
+
+    const md5 = String(req.body?.md5 || '').trim().toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(md5)) return res.status(400).json({ error: 'A valid md5 is required' });
+
+    pruneJobs();
+    const id = `dl_${crypto.randomUUID()}`;
+    const job = {
+      id,
+      status: 'queued',
+      md5,
+      title: String(req.body?.title || ''),
+      source: req.body?.source || '',
+      createdAt: new Date().toISOString(),
+    };
+    jobs.set(id, job);
+    res.status(202).json({ download: publicJob(job) });
+
+    setImmediate(async () => {
+      job.status = 'downloading';
+      try {
+        const cached = instance.findCached(md5);
+        const downloaded = await instance.download(md5, cached);
+        const result = await local.addBook({
+          buffer: downloaded.buffer,
+          md5: downloaded.md5,
+          fileName: downloaded.filename,
+          sourceUrl: cached?.sourceUrl || '',
+          searchResult: cached,
+        });
+        job.status = 'done';
+        job.itemId = result.item.id;
+        job.duplicate = result.duplicate;
+        job.title = result.item.title || job.title;
+      } catch (error) {
+        job.status = 'failed';
+        job.error = error.message;
+      }
+    });
+  });
+
+  router.get('/downloads', (_req, res) => {
+    pruneJobs();
+    return res.json({ downloads: [...jobs.values()].map(publicJob).reverse() });
+  });
+
+  router.delete('/items/:id', (req, res) => {
+    const item = local.removeBook(req.params.id);
+    if (!item) return res.status(404).json({ error: 'Local book not found' });
+    return res.json({ removed: true, id: item.id });
+  });
+
+  router.post('/items/:id/send', async (req, res) => {
+    const found = local.readBookFile(req.params.id);
+    if (!found) return res.status(404).json({ error: 'Local book not found' });
+    try {
+      const prepared = prepareReviewedBook(
+        { buffer: found.buffer, fileName: found.item.fileName, extension: '.epub' },
+        found.item,
+      );
+      const result = await lock(() => upload({ filename: prepared.fileName, bytes: new Uint8Array(prepared.uploadBuffer) }));
+      const item = store.updateItem(local.shelfId, found.item.id, {
+        sync: { status: 'sent', at: new Date().toISOString(), verified: Boolean(result.verified) },
+      });
+      return res.json({ result, item });
+    } catch (error) {
+      return res.status(500).json({ error: error.message });
+    }
+  });
+
+  return router;
+}

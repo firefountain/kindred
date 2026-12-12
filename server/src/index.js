@@ -10,8 +10,10 @@ import { XMLParser } from 'fast-xml-parser';
 import { scanKindleMtp, syncCalibreMetadataToKindle, uploadBookToKindle } from './kindleMtp.js';
 import { createLibraryStore } from './libraryStore.js';
 import { createMetadataRouter } from './metadataApi.js';
+import { createStoreRouter } from './storeApi.js';
 import { expandBookUploads, ARCHIVE_EXTENSIONS } from './archiveIntake.js';
 import { prepareReviewedBook, matchReviewedMetadata } from './importPreparation.js';
+import { plainText, enrichLibraryItem, searchMetadataForItem } from './enrichment.js';
 
 const app = express();
 const PORT = Number(process.env.PORT || 4311);
@@ -120,271 +122,6 @@ function inferFromFilename(filePath) {
   const base = path.basename(filePath, path.extname(filePath)).replaceAll('_', ' ').trim();
   const parts = base.split(/\s+-\s+/);
   return parts.length > 1 ? { authors: [parts[0]], title: parts.slice(1).join(' - ') } : { title: base, authors: [] };
-}
-
-const metadataCache = new Map();
-let googleNextRequestAt = 0;
-
-function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
-
-function plainText(value = '') {
-  return String(value)
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/\s+\n/g, '\n')
-    .replace(/\n\s+/g, '\n')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
-}
-
-function cleanLookupTitle(value = '') {
-  const original = String(value)
-    .replace(/\.[a-z0-9]{2,5}$/i, '')
-    .replace(/_[0-9a-f]{8}-[0-9a-f-]{27,}$/i, '')
-    .replace(/_B[0-9A-Z]{9}$/i, '')
-    .replace(/\[[0-9.]+\]/g, ' ')
-    .replace(/\([^)]*book\s*\d+[^)]*\)/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const chunks = original.split(/\s+-\s+/).map(x => x.trim()).filter(Boolean);
-  const normalized = value => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const unique = [];
-  for (const chunk of chunks) {
-    const key = normalized(chunk);
-    if (!key || unique.some(existing => normalized(existing) === key)) continue;
-    unique.push(chunk);
-  }
-  if (unique.length > 1 && /^star wars\b/i.test(unique[0]) && unique.at(-1).length > 4) return unique.at(-1);
-  return unique.join(' - ') || original;
-}
-
-function itemLookup(itemOrQuery) {
-  if (typeof itemOrQuery === 'string') return { title: cleanLookupTitle(itemOrQuery), author: '', isbn: '' };
-  return {
-    title: cleanLookupTitle(itemOrQuery?.title || ''),
-    author: String(itemOrQuery?.authors?.[0] || '').trim(),
-    isbn: String(itemOrQuery?.isbn || '').replace(/[^0-9X]/gi, ''),
-  };
-}
-
-async function fetchJson(url, options = {}, label = 'Metadata provider') {
-  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(10_000) });
-  if (!response.ok) throw new Error(`${label} returned ${response.status}`);
-  return response.json();
-}
-
-async function googleBooks(input) {
-  const { title, author, isbn } = itemLookup(input);
-  const url = new URL('https://www.googleapis.com/books/v1/volumes');
-  const terms = isbn ? [`isbn:${isbn}`] : [`intitle:${title}`, ...(author ? [`inauthor:${author}`] : [])];
-  url.searchParams.set('q', terms.join('+'));
-  url.searchParams.set('maxResults', '10');
-  url.searchParams.set('projection', 'full');
-  if (process.env.GOOGLE_BOOKS_API_KEY) url.searchParams.set('key', process.env.GOOGLE_BOOKS_API_KEY);
-
-  const wait = Math.max(0, googleNextRequestAt - Date.now());
-  if (wait) await sleep(wait);
-  googleNextRequestAt = Date.now() + 450;
-
-  let response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-  if (response.status === 429) {
-    await sleep(1600);
-    response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-  }
-  if (!response.ok) throw new Error(`Google Books returned ${response.status}`);
-  const data = await response.json();
-  return (data.items || []).map(({ id, volumeInfo: v = {} }) => ({
-    source: 'Google Books', sourceId: id, title: v.title || '', subtitle: v.subtitle || '', authors: v.authors || [],
-    publisher: v.publisher || '', publishedDate: v.publishedDate || '', description: plainText(v.description || ''),
-    isbn: (v.industryIdentifiers || []).find(x => x.type === 'ISBN_13')?.identifier || (v.industryIdentifiers || [])[0]?.identifier || '',
-    language: v.language || '', tags: v.categories || [], coverUrl: (v.imageLinks?.extraLarge || v.imageLinks?.large || v.imageLinks?.medium || v.imageLinks?.thumbnail || '').replace('http:', 'https:')
-  }));
-}
-
-async function openLibrary(input) {
-  const { title, author, isbn } = itemLookup(input);
-  const url = new URL('https://openlibrary.org/search.json');
-  if (isbn) url.searchParams.set('isbn', isbn);
-  else {
-    url.searchParams.set('title', title);
-    if (author) url.searchParams.set('author', author);
-  }
-  url.searchParams.set('limit', '12');
-  url.searchParams.set('fields', 'key,title,subtitle,author_name,isbn,publisher,first_publish_year,language,subject,cover_i');
-  const data = await fetchJson(url, { headers: { 'User-Agent': 'Kindred/0.8 (local ebook metadata manager)' } }, 'Open Library');
-  return (data.docs || []).map(v => ({
-    source: 'Open Library', sourceId: v.key, title: v.title || '', subtitle: v.subtitle || '', authors: v.author_name || [],
-    publisher: v.publisher?.[0] || '', publishedDate: String(v.first_publish_year || ''), description: '',
-    isbn: v.isbn?.find(x => x.length === 13) || v.isbn?.[0] || '', language: v.language?.[0] || '',
-    tags: (v.subject || []).slice(0, 20), coverUrl: v.cover_i ? `https://covers.openlibrary.org/b/id/${v.cover_i}-L.jpg` : ''
-  }));
-}
-
-async function crossref(input) {
-  const { title, author, isbn } = itemLookup(input);
-  const url = new URL('https://api.crossref.org/works');
-  url.searchParams.set('rows', '8');
-  url.searchParams.set('select', 'DOI,title,subtitle,author,publisher,published-print,published-online,ISBN,type,abstract');
-  url.searchParams.set('query.bibliographic', [title, author, isbn].filter(Boolean).join(' '));
-  url.searchParams.set('filter', 'type:book');
-  if (process.env.CROSSREF_MAILTO) url.searchParams.set('mailto', process.env.CROSSREF_MAILTO);
-  const data = await fetchJson(url, { headers: { 'User-Agent': `Kindred/0.8${process.env.CROSSREF_MAILTO ? ` (mailto:${process.env.CROSSREF_MAILTO})` : ''}` } }, 'Crossref');
-  return (data.message?.items || []).map(v => ({
-    source: 'Crossref', sourceId: v.DOI || v.ISBN?.[0] || v.title?.[0], title: v.title?.[0] || '', subtitle: v.subtitle?.[0] || '',
-    authors: (v.author || []).map(a => [a.given, a.family].filter(Boolean).join(' ')), publisher: v.publisher || '',
-    publishedDate: String(v['published-print']?.['date-parts']?.[0]?.[0] || v['published-online']?.['date-parts']?.[0]?.[0] || ''),
-    description: plainText(v.abstract || ''), isbn: (v.ISBN || []).find(x => x.replace(/\D/g, '').length === 13) || v.ISBN?.[0] || '',
-    language: '', tags: [], coverUrl: ''
-  }));
-}
-
-
-async function libraryOfCongress(input) {
-  const { title, author, isbn } = itemLookup(input);
-  const url = new URL('https://www.loc.gov/books/');
-  url.searchParams.set('fo', 'json');
-  url.searchParams.set('c', '12');
-  url.searchParams.set('q', [isbn || title, author].filter(Boolean).join(' '));
-  const data = await fetchJson(url, { headers: { 'User-Agent': 'Kindred/0.8 (local ebook metadata manager)' } }, 'Library of Congress');
-  return (data.results || []).map(v => ({
-    source: 'Library of Congress',
-    sourceId: v.id || v.url || v.title,
-    title: v.title || '',
-    subtitle: '',
-    authors: Array.isArray(v.contributor) ? v.contributor.slice(0, 5) : [],
-    publisher: Array.isArray(v.publisher) ? v.publisher[0] : (v.publisher || ''),
-    publishedDate: Array.isArray(v.date) ? v.date[0] : (v.date || ''),
-    description: plainText(Array.isArray(v.description) ? v.description[0] : (v.description || '')),
-    isbn: (Array.isArray(v.number) ? v.number : []).map(String).find(value => /isbn/i.test(value))?.replace(/^.*?([0-9X-]{10,17}).*$/i, '$1').replace(/-/g, '') || '',
-    language: Array.isArray(v.language) ? v.language[0] : (v.language || ''),
-    tags: [...(v.subject || []), ...(v.partof || [])].slice(0, 20),
-    coverUrl: v.image_url?.[0] || v.image || '',
-  }));
-}
-
-async function isbnDb(input) {
-  if (!process.env.ISBNDB_API_KEY) return [];
-  const { title, author, isbn } = itemLookup(input);
-  const url = isbn
-    ? new URL(`https://api2.isbndb.com/book/${encodeURIComponent(isbn)}`)
-    : new URL(`https://api2.isbndb.com/books/${encodeURIComponent(title)}`);
-  if (!isbn) {
-    url.searchParams.set('pageSize', '10');
-    if (author) url.searchParams.set('column', 'title');
-  }
-  const data = await fetchJson(url, { headers: { Authorization: process.env.ISBNDB_API_KEY } }, 'ISBNdb');
-  const books = data.books || (data.book ? [data.book] : []);
-  return books.map(v => ({
-    source: 'ISBNdb', sourceId: v.isbn13 || v.isbn || v.title, title: v.title || '', subtitle: v.title_long && v.title_long !== v.title ? v.title_long : '',
-    authors: v.authors || [], publisher: v.publisher || '', publishedDate: v.date_published || '', description: plainText(v.synopsis || ''),
-    isbn: v.isbn13 || v.isbn || '', language: v.language || '', tags: v.subjects || [], coverUrl: v.image || ''
-  }));
-}
-
-function normalizeMetadataText(value = '') {
-  return String(value).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
-}
-
-function metadataScore(item, match) {
-  const wantedTitle = normalizeMetadataText(cleanLookupTitle(item.title));
-  const foundTitle = normalizeMetadataText(match.title);
-  if (!wantedTitle || !foundTitle) return 0;
-  let score = wantedTitle === foundTitle ? 75 : 0;
-  if (!score && (wantedTitle.includes(foundTitle) || foundTitle.includes(wantedTitle))) score = 52;
-  const wantedWords = new Set(wantedTitle.split(' ').filter(word => word.length > 2));
-  const foundWords = new Set(foundTitle.split(' ').filter(word => word.length > 2));
-  const overlap = [...wantedWords].filter(word => foundWords.has(word)).length;
-  score += Math.min(30, overlap * 5);
-  const wantedAuthors = normalizeMetadataText((item.authors || []).join(' '));
-  const foundAuthors = normalizeMetadataText((match.authors || []).join(' '));
-  if (wantedAuthors && foundAuthors) {
-    if (wantedAuthors === foundAuthors) score += 30;
-    else if (wantedAuthors.includes(foundAuthors) || foundAuthors.includes(wantedAuthors)) score += 18;
-  }
-  if (item.isbn && match.isbn && item.isbn.replace(/\D/g, '') === match.isbn.replace(/\D/g, '')) score += 120;
-  if (match.coverUrl) score += 3;
-  return score;
-}
-
-function dedupeMetadata(items) {
-  const map = new Map();
-  for (const item of items) {
-    const key = item.isbn?.replace(/\D/g, '') || `${normalizeMetadataText(item.title)}:${normalizeMetadataText((item.authors || [])[0])}`;
-    const previous = map.get(key);
-    if (!previous || (!previous.coverUrl && item.coverUrl) || (!previous.description && item.description)) map.set(key, item);
-  }
-  return [...map.values()];
-}
-
-async function searchMetadataForItem(item) {
-  const lookup = itemLookup(item);
-  if (!lookup.title && !lookup.isbn) return { items: [], errors: [], providers: [] };
-  const cacheKey = JSON.stringify(lookup);
-  const cached = metadataCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < 30 * 60_000) return cached.value;
-
-  const providers = [
-    ['Open Library', openLibrary],
-    ['Google Books', googleBooks],
-    ['Crossref', crossref],
-    ['Library of Congress', libraryOfCongress],
-    ...(process.env.ISBNDB_API_KEY ? [['ISBNdb', isbnDb]] : []),
-  ];
-  const settled = await Promise.allSettled(providers.map(([, provider]) => provider(item)));
-  const errors = [];
-  const found = [];
-  settled.forEach((result, index) => {
-    if (result.status === 'fulfilled') found.push(...result.value);
-    else errors.push(`${providers[index][0]}: ${result.reason?.message || 'lookup failed'}`);
-  });
-  const ranked = dedupeMetadata(found)
-    .map(match => ({ ...match, score: metadataScore(item, match) }))
-    .filter(match => match.score >= 25)
-    .sort((a, b) => b.score - a.score);
-  const value = { items: ranked, errors, providers: providers.map(([name]) => name), query: lookup };
-  metadataCache.set(cacheKey, { at: Date.now(), value });
-  return value;
-}
-
-async function enrichLibraryItem(item) {
-  if (item.type !== 'book') return item;
-  const result = await searchMetadataForItem(item);
-  const candidates = result.items.filter(match => match.score >= 55).slice(0, 8);
-  if (!candidates.length) return item;
-
-  const has = key => {
-    const value = item[key];
-    return Array.isArray(value) ? value.length > 0 : value !== '' && value != null && value !== 0;
-  };
-  const first = key => candidates.find(candidate => {
-    const value = candidate[key];
-    return Array.isArray(value) ? value.length : Boolean(value);
-  });
-  const next = { ...item, metadataSource: { ...(item.metadataSource || {}) } };
-  for (const key of ['authors', 'isbn', 'publisher', 'language', 'description', 'coverUrl']) {
-    if (has(key)) continue;
-    const candidate = first(key);
-    if (!candidate) continue;
-    next[key] = candidate[key];
-    next.metadataSource[key] = candidate.source;
-  }
-  if (!has('tags')) {
-    const tags = [...new Set(candidates.flatMap(candidate => candidate.tags || []).map(tag => String(tag).trim()).filter(Boolean))].slice(0, 30);
-    if (tags.length) {
-      next.tags = tags;
-      next.metadataSource.tags = candidates.find(candidate => candidate.tags?.length)?.source || 'metadata providers';
-    }
-  }
-  next.metadataMatch = {
-    sources: [...new Set(candidates.map(candidate => candidate.source))],
-    bestScore: candidates[0].score,
-  };
-  return next;
 }
 
 function libraryPayload(library, connected = false) {
@@ -589,10 +326,10 @@ app.put('/api/v1/libraries/:libraryId/items/:itemId', async (req, res) => {
   // Save means save. Persist locally first, then mirror the catalogue entry to
   // the connected Kindle and verify the exact metadata by reading it back.
   // A disconnected Kindle never causes the local edit to be lost.
-  const shouldSync = req.query.sync !== 'false' && req.body?.syncToKindle !== false;
+  const library = store.get(req.params.libraryId);
+  const shouldSync = req.query.sync !== 'false' && req.body?.syncToKindle !== false && library?.kind !== 'local';
   if (!shouldSync || item.type !== 'book') return res.json({ item, sync: { attempted: false } });
 
-  const library = store.get(req.params.libraryId);
   try {
     const preview = await withMtpLock(() => syncCalibreMetadataToKindle({ library, dryRun: true }));
     if (!preview.changedEntries) {
@@ -863,6 +600,7 @@ app.post('/api/v1/metadata/search', async (req, res) => {
 // Share the single library store with the v2 router so v1 and v2 writes don't
 // race on two separate in-memory instances over the same JSON file.
 app.use('/api/v2/metadata', createMetadataRouter({ store }));
+app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, lock: withMtpLock }));
 
 app.listen(PORT, () => {
   const state = store.read();

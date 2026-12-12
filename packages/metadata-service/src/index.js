@@ -5,6 +5,7 @@ import { createOpenLibraryPlugin } from '@kindred/provider-open-library';
 import { createCrossrefPlugin } from '@kindred/provider-crossref';
 import { createLibraryOfCongressPlugin } from '@kindred/provider-library-of-congress';
 import { createIsbndbPlugin } from '@kindred/provider-isbndb';
+import { createAnnasMetadataPlugin } from '@kindred/provider-annas-metadata';
 
 function now() {
   return globalThis.performance?.now?.() ?? Date.now();
@@ -56,6 +57,15 @@ export function createMetadataService(options = {}) {
     const isbndbOptions = { ...(options.isbnDb || {}), fetch: options.isbnDb?.fetch || options.fetch };
     if (isbndbOptions.apiKey || process.env.ISBNDB_API_KEY) {
       registry.register(createIsbndbPlugin(isbndbOptions));
+    }
+
+    // Anna's metadata is opt-in: it is challenge-gated and slow, so it only
+    // joins when the caller explicitly enables it (metadata only, no downloads).
+    if (options.annasMetadata) {
+      registry.register(createAnnasMetadataPlugin({
+        ...(options.annasMetadata === true ? {} : options.annasMetadata),
+        fetch: options.annasMetadata?.fetch || options.fetch,
+      }));
     }
   }
 

@@ -5,7 +5,8 @@
     "dev": "node --import ./src/mtpCleanupPatch.js --watch src/index.js",
     "start": "node --import ./src/mtpCleanupPatch.js src/index.js",
     "mtp:probe": "node --import ./src/mtpCleanupPatch.js scripts/mtp-probe.js",
-    "test": "node --test"
+    "test": "node --test",
+    "annas:probe": "node scripts/annas-probe.js"
   },
   "dependencies": {
     "@kindred/epub-core": "workspace:*",
@@ -15,7 +16,8 @@
     "express": "^5.1.0",
     "fast-xml-parser": "^5.2.5",
     "multer": "^2.0.2",
-    "webmtp": "0.3.3"
+    "webmtp": "0.3.3",
+    "@kindred/provider-annas-archive": "workspace:*"
   },
   "version": "0.17.0"
 }

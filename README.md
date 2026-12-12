@@ -80,3 +80,30 @@ download EPUB over MTP
 → upload it back
 → download and verify the embedded metadata
 ```
+
+## Store (Anna's Archive)
+
+The Store tab browses Anna's Archive and downloads EPUBs into a local shelf
+under the OS application-data directory. Books are enriched with the free
+metadata providers as soon as they are downloaded, and can be sent to a Kindle
+later from the shelf.
+
+Anna's Archive membership is optional but recommended: the secret key unlocks
+fast downloads and skips the browser check. Set it in the Store tab, or via
+`KINDRED_ANNAS_KEY`.
+
+Notes:
+
+- Search uses the authenticated HTML search, with LibGen as an automatic
+  fallback if the browser check fails.
+- Downloads prefer the member JSON API, then the slow-download page, then
+  LibGen mirrors. Every file is verified by MD5 before it is accepted.
+- Anna's Archive is a shadow library; use is personal. Local shelf files live in
+  `<data dir>/local-books`, covers in `<data dir>/covers`.
+- Kindle sync is explicit: open a shelf item and use "Send to Kindle".
+
+Probe the provider without the UI:
+
+```bash
+KINDRED_ANNAS_KEY=... pnpm --filter kindred-server annas:probe "dune"
+```

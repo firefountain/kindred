@@ -14,6 +14,7 @@
     "@kindred/provider-open-library": "workspace:*",
     "@kindred/provider-crossref": "workspace:*",
     "@kindred/provider-library-of-congress": "workspace:*",
-    "@kindred/provider-isbndb": "workspace:*"
+    "@kindred/provider-isbndb": "workspace:*",
+    "@kindred/provider-annas-metadata": "workspace:*"
   }
 }

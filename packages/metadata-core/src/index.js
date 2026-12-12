@@ -20,6 +20,8 @@ export const DEFAULT_PROVIDER_PRIORITY = {
   isbnDb: 620,
   libraryOfCongress: 600,
   crossref: 550,
+  'annas-archive': 400,
+  'annas-metadata': 400,
   filename: 100,
   unknown: 0,
 };

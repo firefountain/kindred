@@ -219,3 +219,12 @@ test('registers ISBNdb only when an API key is provided', () => {
   const withKey = createMetadataService({ fetch: fetchStub, isbnDb: { apiKey: 'test-key' } });
   assert.equal(withKey.registry.list().some(provider => provider.id === 'isbnDb'), true);
 });
+
+test('registers the Anna metadata provider only when opted in', () => {
+  const fetchStub = async () => ({ ok: true, async json() { return { docs: [], items: [] }; }, async text() { return ''; } });
+  const off = createMetadataService({ fetch: fetchStub });
+  assert.equal(off.registry.list().some(provider => provider.id === 'annas-metadata'), false);
+
+  const on = createMetadataService({ fetch: fetchStub, annasMetadata: true });
+  assert.equal(on.registry.list().some(provider => provider.id === 'annas-metadata'), true);
+});
