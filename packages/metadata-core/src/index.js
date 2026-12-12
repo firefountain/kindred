@@ -17,8 +17,10 @@ export const DEFAULT_PROVIDER_PRIORITY = {
   calibreImport: 800,
   openLibrary: 700,
   googleBooks: 650,
+  appleBooks: 640,
   isbnDb: 620,
   libraryOfCongress: 600,
+  wikidata: 590,
   crossref: 550,
   'annas-archive': 400,
   'annas-metadata': 400,
@@ -119,3 +121,72 @@ export function normalizeMetadata(input = {}) {
   return normalized;
 }
 
+
+/** Audiobook editions share a book's title and author but not its details. */
+export function isAudioEdition({ format = '', publisher = '' } = {}) {
+  return /audio|cassette|\bmp3\b|compact disc|\bcd\b/i.test(format)
+    || /\baudio|audible|books on tape|tantor|recorded books|brilliance/i.test(publisher);
+}
+
+// Catalogue housekeeping that says nothing about the book.
+const JUNK_TAG = /[:=]|reading level|staff picks|long now|new york times|accessible book|protected daisy|in library|fictitious character|large type/i;
+
+/** Drop catalogue housekeeping and shorten "Fiction, fantasy, epic" to "Fantasy". */
+export function cleanTags(tags = []) {
+  const seen = new Map();
+  for (const tag of unique(tags)) {
+    if (JUNK_TAG.test(tag)) continue;
+    const parts = tag.split(/\s*,\s*|\s+[-/]\s+/).filter(Boolean);
+    const name = /^fiction$/i.test(parts[0]) && parts[1] && !/^general$/i.test(parts[1]) ? parts[1]
+      : parts.filter(part => !/^general$/i.test(part)).join(', ');
+    const key = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ');
+    if (name && !seen.has(key)) seen.set(key, name[0].toUpperCase() + name.slice(1));
+  }
+  return [...seen.values()];
+}
+
+/** The searchable title inside a file name or a messy stored title. */
+export function cleanLookupTitle(value = '', authors = []) {
+  const normalized = text => String(text).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const words = text => normalized(text).split(' ').sort().join(' ');
+  const original = String(value)
+    .replace(/\.[a-z0-9]{2,5}$/i, '')
+    .replace(/^tmp[_ ]+/i, '')
+    .replace(/[_ ][0-9a-f]{8}-[0-9a-f-]{27,}$/i, '')
+    .replace(/[_ ][0-9a-f]{32}$/i, '')
+    .replace(/[_ ]B0[0-9A-Z]{8}$/, '')
+    .replace(/\[[0-9.]+\]/g, ' ')
+    .replace(/\([^)]*book\s*\d+[^)]*\)/gi, ' ')
+    .replace(/:\s*a novel$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const writers = authors.map(words);
+  const chunks = [];
+  for (const chunk of original.split(/\s+-\s+/).map(text => text.trim())) {
+    if (!normalized(chunk) || chunks.some(existing => normalized(existing) === normalized(chunk))) continue;
+    chunks.push(chunk);
+  }
+  const titles = chunks.filter(chunk => !writers.includes(words(chunk)));
+  const kept = titles.length ? titles : chunks;
+  if (kept.length > 1 && /^star wars\b/i.test(kept[0]) && kept.at(-1).length > 4) return kept.at(-1);
+  return kept.join(' - ') || original;
+}
+
+/** Readable text from an HTML description, keeping paragraph breaks. */
+export function plainText(value = '') {
+  return String(value)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#(?:x([0-9a-f]+)|(\d+));/gi, (match, hex, dec) => {
+      const code = hex ? parseInt(hex, 16) : Number(dec);
+      return code === 160 ? ' ' : code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    })
+    .replace(/\s+\n/g, '\n')
+    .replace(/\n\s+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}

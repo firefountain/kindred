@@ -1,4 +1,4 @@
-import { createMetadataService } from '@kindred/metadata-service';
+import { cleanLookupTitle, createMetadataService, plainText, toIsbn13 } from '@kindred/metadata-service';
 
 // Bounded LRU: Map iteration order is insertion order, so re-inserting on a
 // hit keeps recently used entries at the end and the oldest at the front.
@@ -30,6 +30,8 @@ const PROVIDER_LABELS = {
   crossref: 'Crossref',
   libraryOfCongress: 'Library of Congress',
   isbnDb: 'ISBNdb',
+  appleBooks: 'Apple Books',
+  wikidata: 'Wikidata',
 };
 
 function label(providerId) {
@@ -37,53 +39,23 @@ function label(providerId) {
 }
 
 let serviceInstance = null;
+// The app swaps in the service built from its settings; on its own this module
+// falls back to every default source. Remembered answers go with the old service.
+export function useMetadataService(service) {
+  serviceInstance = service;
+  metadataCache.clear();
+}
 function getService() {
-  // The default registry wires OpenLibrary, Google Books, Crossref and Library
-  // of Congress; ISBNdb joins only when ISBNDB_API_KEY is set.
   if (!serviceInstance) serviceInstance = createMetadataService();
   return serviceInstance;
 }
 
-export function plainText(value = '') {
-  return String(value)
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/\s+\n/g, '\n')
-    .replace(/\n\s+/g, '\n')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
-}
-
-export function cleanLookupTitle(value = '') {
-  const original = String(value)
-    .replace(/\.[a-z0-9]{2,5}$/i, '')
-    .replace(/_[0-9a-f]{8}-[0-9a-f-]{27,}$/i, '')
-    .replace(/_B[0-9A-Z]{9}$/i, '')
-    .replace(/\[[0-9.]+\]/g, ' ')
-    .replace(/\([^)]*book\s*\d+[^)]*\)/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const chunks = original.split(/\s+-\s+/).map(x => x.trim()).filter(Boolean);
-  const normalized = value => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const unique = [];
-  for (const chunk of chunks) {
-    const key = normalized(chunk);
-    if (!key || unique.some(existing => normalized(existing) === key)) continue;
-    unique.push(chunk);
-  }
-  if (unique.length > 1 && /^star wars\b/i.test(unique[0]) && unique.at(-1).length > 4) return unique.at(-1);
-  return unique.join(' - ') || original;
-}
+export { cleanLookupTitle, plainText };
 
 export function itemLookup(itemOrQuery) {
   if (typeof itemOrQuery === 'string') return { title: cleanLookupTitle(itemOrQuery), author: '', isbn: '' };
   return {
-    title: cleanLookupTitle(itemOrQuery?.title || ''),
+    title: cleanLookupTitle(itemOrQuery?.title || '', itemOrQuery?.authors || []),
     author: String(itemOrQuery?.authors?.[0] || '').trim(),
     isbn: String(itemOrQuery?.isbn || '').replace(/[^0-9X]/gi, ''),
   };
@@ -94,7 +66,7 @@ function normalizeMetadataText(value = '') {
 }
 
 function metadataScore(item, match) {
-  const wantedTitle = normalizeMetadataText(cleanLookupTitle(item.title));
+  const wantedTitle = normalizeMetadataText(itemLookup(item).title);
   const foundTitle = normalizeMetadataText(match.title);
   if (!wantedTitle || !foundTitle) return 0;
   let score = wantedTitle === foundTitle ? 75 : 0;
@@ -103,8 +75,10 @@ function metadataScore(item, match) {
   const foundWords = new Set(foundTitle.split(' ').filter(word => word.length > 2));
   const overlap = [...wantedWords].filter(word => foundWords.has(word)).length;
   score += Math.min(30, overlap * 5);
-  const wantedAuthors = normalizeMetadataText((item.authors || []).join(' '));
-  const foundAuthors = normalizeMetadataText((match.authors || []).join(' '));
+  // Sorted, so "Haldeman, Joe" and "Joe Haldeman" are the same person.
+  const names = authors => normalizeMetadataText((authors || []).join(' ')).split(' ').sort().join(' ');
+  const wantedAuthors = names(item.authors);
+  const foundAuthors = names(match.authors);
   if (wantedAuthors && foundAuthors) {
     if (wantedAuthors === foundAuthors) score += 30;
     else if (wantedAuthors.includes(foundAuthors) || foundAuthors.includes(wantedAuthors)) score += 18;
@@ -117,7 +91,7 @@ function metadataScore(item, match) {
 function dedupeMetadata(items) {
   const map = new Map();
   for (const item of items) {
-    const key = item.isbn?.replace(/\D/g, '') || `${normalizeMetadataText(item.title)}:${normalizeMetadataText((item.authors || [])[0])}`;
+    const key = item.isbn?.replace(/\D/g, '') || `${item.source}:${normalizeMetadataText(item.title)}:${normalizeMetadataText((item.authors || [])[0])}`;
     const previous = map.get(key);
     if (!previous || (!previous.coverUrl && item.coverUrl) || (!previous.description && item.description)) map.set(key, item);
   }
@@ -133,6 +107,8 @@ function toV1Match(candidate) {
     title: metadata.title || '',
     subtitle: metadata.subtitle || '',
     authors: metadata.authors || [],
+    series: metadata.series || '',
+    seriesIndex: metadata.seriesIndex ?? null,
     publisher: metadata.publisher || '',
     description: metadata.description || '',
     isbn: metadata.isbn || '',
@@ -184,24 +160,30 @@ export async function enrichLibraryItem(item) {
     const value = item[key];
     return Array.isArray(value) ? value.length > 0 : value !== '' && value != null && value !== 0;
   };
-  const first = key => candidates.find(candidate => {
-    const value = candidate[key];
-    return Array.isArray(value) ? value.length : Boolean(value);
-  });
+  const filled = key => candidate => (Array.isArray(candidate[key]) ? candidate[key].length : Boolean(candidate[key]));
+  // Apple's blurbs and genres are the publisher's own; other sources are the fallback.
+  const first = key => (['description', 'tags'].includes(key) && candidates.find(candidate => candidate.source === 'Apple Books' && filled(key)(candidate)))
+    || candidates.find(filled(key));
   const next = { ...item, metadataSource: { ...(item.metadataSource || {}) } };
-  for (const key of ['authors', 'isbn', 'publisher', 'language', 'description', 'coverUrl']) {
+  // Publisher, language and ISBN describe one edition, so they all come from one
+  // record: the edition the book already names, or the best match.
+  const isbn = toIsbn13(item.isbn);
+  const edition = isbn
+    ? candidates.find(candidate => toIsbn13(candidate.isbn) === isbn)
+    : candidates.find(candidate => candidate.isbn) || candidates[0];
+  for (const key of ['authors', 'isbn', 'publisher', 'language', 'description', 'coverUrl', 'tags']) {
     if (has(key)) continue;
-    const candidate = first(key);
+    const candidate = ['isbn', 'publisher', 'language'].includes(key) ? (edition?.[key] ? edition : null) : first(key);
     if (!candidate) continue;
     next[key] = candidate[key];
     next.metadataSource[key] = candidate.source;
   }
-  if (!has('tags')) {
-    const tags = [...new Set(candidates.flatMap(candidate => candidate.tags || []).map(tag => String(tag).trim()).filter(Boolean))].slice(0, 30);
-    if (tags.length) {
-      next.tags = tags;
-      next.metadataSource.tags = candidates.find(candidate => candidate.tags?.length)?.source || 'metadata providers';
-    }
+  // A series and its number only make sense together.
+  const series = !has('series') && first('series');
+  if (series) {
+    next.series = series.series;
+    next.seriesIndex = series.seriesIndex;
+    next.metadataSource.series = next.metadataSource.seriesIndex = series.source;
   }
   next.metadataMatch = {
     sources: [...new Set(candidates.map(candidate => candidate.source))],

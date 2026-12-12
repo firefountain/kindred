@@ -73,7 +73,7 @@ function pruneJobs(jobs, now = Date.now()) {
 }
 
 // Fields enrichLibraryItem() may fill in.
-const ENRICHED_FIELDS = ['authors', 'isbn', 'publisher', 'language', 'description', 'coverUrl', 'tags'];
+const ENRICHED_FIELDS = ['authors', 'isbn', 'publisher', 'language', 'description', 'coverUrl', 'tags', 'series', 'seriesIndex'];
 
 export function createApp(options = {}) {
   const DATA_DIR = options.dataDir ? path.resolve(options.dataDir) : defaultDataDir();

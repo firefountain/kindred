@@ -17,9 +17,9 @@ function normalizeList(values) {
     .filter(Boolean))];
 }
 
-function safeName(value = 'book.epub') {
-  const base = path.basename(String(value)).replace(/[^a-zA-Z0-9._ -]+/g, '_').trim() || 'book.epub';
-  return base.toLowerCase().endsWith('.epub') ? base : `${base}.epub`;
+function safeName(value = 'book.epub', extension = '.epub') {
+  const base = path.basename(String(value)).replace(/[^a-zA-Z0-9._ -]+/g, '_').trim() || `book${extension}`;
+  return base.toLowerCase().endsWith(extension) ? base : `${base}${extension}`;
 }
 
 export function createLocalStore(store, options = {}) {
@@ -61,7 +61,7 @@ export function createLocalStore(store, options = {}) {
   }
 
   function bookPath(item) {
-    return path.join(booksDir, `${item.id}.epub`);
+    return path.join(booksDir, `${item.id}.${item.format === 'PDF' ? 'pdf' : 'epub'}`);
   }
 
   function coverPath(item) {
@@ -91,12 +91,13 @@ export function createLocalStore(store, options = {}) {
     const duplicate = findDuplicate({ md5: input.md5, sourceSha256 });
     if (duplicate) return { duplicate: true, item: duplicate };
 
-    const embedded = readEpub(buffer);
+    const isPdf = String(input.format || '').toUpperCase() === 'PDF';
+    const embedded = isPdf ? { metadata: {} } : readEpub(buffer);
     const now = new Date().toISOString();
     let item = {
       id: input.md5 || sourceSha256.slice(0, 24),
       type: input.type || 'book',
-      title: embedded.metadata.title || input.fileName || '',
+      title: embedded.metadata.title || input.title || input.fileName || '',
       subtitle: '',
       authors: normalizeList(embedded.metadata.authors),
       isbn: embedded.metadata.isbn || '',
@@ -109,8 +110,8 @@ export function createLocalStore(store, options = {}) {
       seriesIndex: embedded.metadata.seriesIndex ?? null,
       tags: input.tags?.length ? normalizeList(input.tags) : normalizeList(embedded.metadata.subjects),
       collections: [],
-      format: 'EPUB',
-      fileName: safeName(input.fileName),
+      format: isPdf ? 'PDF' : 'EPUB',
+      fileName: safeName(input.fileName, isPdf ? '.pdf' : '.epub'),
       size: buffer.byteLength,
       source: input.source || 'annas-archive',
       sourceUrl: input.sourceUrl || '',
@@ -121,18 +122,18 @@ export function createLocalStore(store, options = {}) {
       metadataSource: {},
     };
 
-    if (item.type === 'book') {
+    if (item.type === 'book' && !isPdf) {
       try { item = await enrichLibraryItem(item); }
       catch (error) { item.inspectionWarning = error.message; }
     }
 
-    const embeddedCover = embedded.cover?.bytes || null;
+    const embeddedCover = embedded.cover?.bytes || input.cover || null;
     const fallbackCover = embeddedCover ? null : await coverBytes(item, input.searchResult);
 
     const tempPath = path.join(booksDir, `.${crypto.randomUUID()}.tmp`);
     fs.writeFileSync(tempPath, buffer, { flag: 'wx' });
-    let writeback = { attempted: true, verified: false };
-    try {
+    let writeback = { attempted: !isPdf, verified: false };
+    if (!isPdf) try {
       const patch = {
         title: item.title,
         authors: item.authors,
@@ -162,7 +163,7 @@ export function createLocalStore(store, options = {}) {
       item.coverUrl = publicPath(coverPath(item));
       item.metadataSource.coverUrl = 'annas-archive';
     } else if (embeddedCover) {
-      const extension = embedded.cover.mediaType === 'image/png' ? 'png' : 'jpg';
+      const extension = embedded.cover?.mediaType === 'image/png' ? 'png' : 'jpg';
       const coverFile = path.join(coversDir, `${item.id}.${extension}`);
       fs.writeFileSync(coverFile, embeddedCover);
       item.coverUrl = publicPath(coverFile);

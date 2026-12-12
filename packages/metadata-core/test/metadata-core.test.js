@@ -65,3 +65,21 @@ test('isbn10To13 / toIsbn13 convert ISBN-10 to ISBN-13', () => {
   assert.equal(toIsbn13('978-0-306-40615-7'), '9780306406157');
   assert.equal(toIsbn13('junk'), '');
 });
+
+test('cleanLookupTitle finds the title in file names and messy stored titles', async () => {
+  const { cleanLookupTitle: clean } = await import('../src/index.js');
+  assert.equal(clean('The Lantern-Lit City (The Sovereigns of the Dead Book 1) B087BL8LYB.kfx'), 'The Lantern-Lit City');
+  assert.equal(clean('tmp The Lantern-Lit City (The Sovereigns of the Dead Book 1)'), 'The Lantern-Lit City');
+  assert.equal(clean('World War Z 7E23DC85A816480AAE454D6CBC1B5FF9'), 'World War Z');
+  assert.equal(clean('Weir, Andy - Project Hail Mary: A Novel', ['Andy Weir']), 'Project Hail Mary');
+  assert.equal(clean('Hannibal - Rising', ['Thomas Harris']), 'Hannibal - Rising');
+  assert.equal(clean('Dracula', ['Dracula']), 'Dracula');
+});
+
+test('cleanTags drops catalogue housekeeping and shortens shelf headings', async () => {
+  const { cleanTags } = await import('../src/index.js');
+  assert.deepEqual(cleanTags([
+    'nyt:trade_fiction_paperback=2011-08-20', 'collectionID:swOTa', 'Reading Level-Grade 7', 'Open Library Staff Picks',
+    'Fiction, science fiction, general', 'Science fiction', 'Fiction / Fantasy / Epic', 'Mandella, william (fictitious character), fiction', 'Fiction', 'Hackers', 'to-read',
+  ]), ['Science fiction', 'Fantasy', 'Fiction', 'Hackers', 'To-read']);
+});

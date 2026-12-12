@@ -68,6 +68,8 @@ function compareRecords(anchor = {}, candidate = {}) {
   // edition are recognised as identical.
   const aIsbn = toIsbn13(a.isbn);
   const cIsbn = toIsbn13(c.isbn);
+  // The provider chose another edition of the very work this ISBN belongs to.
+  if (aIsbn && aIsbn === toIsbn13(candidate.sameWorkIsbn)) return { score: 1, comparable: true };
   if (aIsbn && cIsbn) return { score: aIsbn === cIsbn ? 1 : 0, comparable: true };
   if (a.asin && c.asin && a.asin === c.asin) return { score: 1, comparable: true };
 

@@ -29,6 +29,8 @@ const selected = ref(null);
 const saved = ref(null);
 const editingLibraryId = ref('');
 const comparing = ref(false);
+// Rechecking several books in a row: { books, index, saved }.
+const recheck = ref(null);
 const saving = ref(false);
 const finding = ref(false);
 const addingBooks = ref(false);
@@ -64,6 +66,7 @@ async function leaveBook() {
   });
 }
 async function onHistoryBack() {
+  if (recheck.value) return closeBook();
   if (comparing.value) return closeCompare();
   if (!selected.value) return;
   if (changes.value) {
@@ -79,6 +82,7 @@ function closeCompare() {
 }
 function closeBook() {
   closeCompare();
+  recheck.value = null;
   selected.value = null;
   saved.value = null;
   editingLibraryId.value = '';
@@ -110,6 +114,27 @@ function compare() {
   metadataStore.clear();
   comparing.value = true;
   history.pushState({}, '');
+  window.scrollTo(0, 0);
+}
+// One book after another through Compare sources; nothing is saved unpicked.
+function startRecheck(list, libraryId) {
+  const books = list.filter(item => item.type === 'book');
+  if (!books.length) { scanMessage.value = 'There are no books to recheck.'; return; }
+  scanMessage.value = '';
+  recheck.value = { books, index: 0, saved: 0 };
+  editingLibraryId.value = libraryId;
+  setSelected(books[0]);
+  compare();
+}
+function nextRecheck() {
+  const { books, index, saved: total } = recheck.value;
+  if (index + 1 === books.length) {
+    scanMessage.value = `Rechecked ${plural(books.length, 'book')}. ${total ? `Saved ${plural(total, 'change')}.` : 'Nothing was changed.'}`;
+    return goBack();
+  }
+  metadataStore.clear();
+  recheck.value.index += 1;
+  setSelected(books[index + 1]);
   window.scrollTo(0, 0);
 }
 // Only the book that is still open may receive a late response.
@@ -193,6 +218,7 @@ async function removeFromKindle(item) {
 function sourcesSaved(item, count) {
   setSelected({ ...saved.value, ...item });
   replaceVisibleItem(saved.value, editingLibraryId.value);
+  if (recheck.value) { recheck.value.saved += count; return nextRecheck(); }
   scanMessage.value = `Saved ${plural(count, 'change')} to “${saved.value.title}”.`;
   history.back();
 }
@@ -299,7 +325,7 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
   <main v-if="loadError" class="column" role="alert">
     <KEmptyState title="Kindred could not load your shelf" :description="loadError"><template #actions><KButton variant="primary" :disabled="loading" @click="loadLibraries">Try again</KButton></template></KEmptyState>
   </main>
-  <CompareView v-else-if="selected && comparing" :book="saved" :library-id="editingLibraryId" @saved="sourcesSaved" @back="goBack" />
+  <CompareView v-else-if="selected && comparing" :key="saved.id" :book="saved" :library-id="editingLibraryId" :step="recheck && { index: recheck.index, total: recheck.books.length }" @saved="sourcesSaved" @skip="nextRecheck" @back="goBack" />
   <BookView
     v-else-if="selected"
     :key="selected.id"
@@ -337,6 +363,7 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     @remove="removeFromKindle"
     @scan="scanKindle"
     @sync="updateCatalogue"
+    @recheck="startRecheck(kindleItems, kindleLibrary.id)"
   />
   <ShelfView
     v-else-if="activeLibrary"
@@ -358,6 +385,7 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     @add="addBooks"
     @import-goodreads="importGoodreads"
     @fill="enrichMissing"
+    @recheck="startRecheck(items, activeLibraryId)"
     @store="show('store')"
   />
   <ConfirmDialog ref="dialog" />

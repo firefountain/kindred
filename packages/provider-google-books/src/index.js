@@ -166,7 +166,8 @@ export function buildGoogleBooksSearchUrl(query = {}, options = {}) {
   return url;
 }
 
-export function createGoogleBooksPlugin(options = {}) {
+export function createGoogleBooksPlugin(input = {}) {
+  const options = { ...input, apiKey: input.apiKey || process.env.GOOGLE_BOOKS_API_KEY || '' };
   const transport = options.fetch || globalThis.fetch;
 
   if (typeof transport !== 'function') {

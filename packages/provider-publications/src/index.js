@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
 import { XMLParser } from 'fast-xml-parser';
+import { imagesToPdf, jpegSize } from './pdf.js';
 
 // Newspaper/magazine article feeds. Each edition is a reflowable EPUB digest so
 // it opens like a book on the Kindle instead of a stack of PDFs.
@@ -11,6 +12,21 @@ export const PUBLICATIONS = Object.freeze([
   { id: 'eco', name: 'ECO', feed: 'https://eco.sapo.pt/feed/', site: 'https://eco.sapo.pt', language: 'pt-PT' },
   { id: 'rtp', name: 'RTP Notícias', feed: 'https://www.rtp.pt/noticias/rss', site: 'https://www.rtp.pt/noticias', language: 'pt-PT' },
 ]);
+
+// Printed editions are PressReader-backed page images. cid is the publication
+// code; the issue key is cid + YYYYMMDD + 000000 + 00 + 001001.
+export const PRINT_EDITIONS = Object.freeze([
+  { id: 'publico-lisboa', name: 'Público — Lisboa', cid: '2161', language: 'pt-PT' },
+  { id: 'publico-porto', name: 'Público — Porto', cid: '2027', language: 'pt-PT' },
+  { id: 'publico-fugas', name: 'Público — Fugas', cid: '2146', language: 'pt-PT' },
+  { id: 'publico-ipsilon', name: 'Público — Ípsilon', cid: '2145', language: 'pt-PT' },
+  { id: 'publico-inimigo', name: 'Inimigo Público', cid: '2143', language: 'pt-PT' },
+]);
+
+const MAX_PAGES = 160;
+const FIRST_PAGE_WIDTH = 1400;
+const PAGE_WIDTH = 660;
+const IMAGE_BASE = 'https://i.prcdn.co/img';
 
 const MAX_ARTICLES = 15;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -194,6 +210,7 @@ function buildEpub({ title, language, articles, images }) {
 export function createPublicationsProvider(options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const publications = options.publications || PUBLICATIONS;
+  const printEditions = options.printEditions || PRINT_EDITIONS;
 
   function find(id) {
     const publication = publications.find(item => item.id === id);
@@ -201,8 +218,67 @@ export function createPublicationsProvider(options = {}) {
     return publication;
   }
 
+  function issueKey(cid, date) {
+    const compact = date.replace(/-/g, '');
+    return `${cid}${compact}00000000001001`;
+  }
+
+  async function fetchPage(key, page) {
+    const width = page === 1 ? FIRST_PAGE_WIDTH : PAGE_WIDTH;
+    const url = `${IMAGE_BASE}?file=${key}&page=${page}&width=${width}&format=jpg`;
+    const response = await fetchImpl(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT), headers: { Accept: 'image/jpeg' } });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`Page ${page} returned ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  }
+
+  function today() {
+    const now = new Date();
+    const local = new Date(now.getTime() + (now.getTimezoneOffset() * 60_000));
+    return local.toISOString().slice(0, 10);
+  }
+
   return {
     list() { return publications.map(({ feed, ...rest }) => rest); },
+    listPrint() { return printEditions.map(({ cid, ...rest }) => rest); },
+
+    async buildPrint(id, printOptions = {}) {
+      const edition = printEditions.find(item => item.id === id);
+      if (!edition) throw new Error(`Unknown print edition: ${id}`);
+      const date = printOptions.date || today();
+      const key = issueKey(edition.cid, date);
+
+      const images = [];
+      let page = 1;
+      let misses = 0;
+      while (page <= Math.min(Number(printOptions.maxPages) || MAX_PAGES, MAX_PAGES)) {
+        let bytes = null;
+        try { bytes = await fetchPage(key, page); }
+        catch { bytes = null; }
+        if (!bytes) {
+          misses += 1;
+          if (misses >= 2) break;
+        } else {
+          misses = 0;
+          const size = jpegSize(bytes);
+          images.push({ bytes, width: size.width, height: size.height });
+        }
+        page += 1;
+      }
+      if (!images.length) throw new Error(`No pages found for ${edition.name} on ${date}`);
+
+      const title = `${edition.name} — ${date}`;
+      return {
+        buffer: imagesToPdf(images),
+        fileName: `${safeName(edition.name)} ${date}.pdf`,
+        title,
+        count: images.length,
+        format: 'PDF',
+        cover: images[0].bytes,
+        publication: edition.id,
+        language: edition.language,
+      };
+    },
 
     async build(id, buildOptions = {}) {
       const publication = find(id);

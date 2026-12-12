@@ -34,3 +34,15 @@ test('compareRows offers a source value the resolver rejected, and only fills ga
   assert.deepEqual(rows.map(row => [row.field, row.suggested, row.take]), [['isbn', '978', true], ['publisher', 'High', false]]);
   assert.equal(rows[1].other.value, 'Low');
 });
+
+test('compareRows takes ISBN, publisher and language from one source and ignores spelling differences', () => {
+  const answer = (value, source, confidence) => ({ value, source, confidence });
+  const result = { decisions: [
+    { field: 'isbn', winner: answer('1', 'openLibrary', 0.9), rejected: [answer('2', 'googleBooks', 0.8)] },
+    { field: 'publisher', winner: answer('Ace', 'openLibrary', 0.9), rejected: [answer('Norma', 'googleBooks', 1)] },
+    { field: 'language', winner: answer('en', 'openLibrary', 0.9), rejected: [answer('es', 'googleBooks', 1)] },
+  ] };
+  assert.deepEqual(compareRows({ language: 'nl' }, result).map(row => row.suggested), ['1', 'Ace', 'en']);
+  assert.deepEqual(compareRows({ isbn: '2' }, result).map(row => row.suggested), ['Norma', 'es']);
+  assert.deepEqual(compareRows({ isbn: '1', publisher: 'ACE', language: 'eng' }, result), []);
+});

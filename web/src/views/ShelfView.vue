@@ -18,7 +18,7 @@ const props = defineProps({
   enriching: Boolean,
   enrichmentJob: { type: Object, default: null },
 });
-const emit = defineEmits(['open', 'update:picked', 'send', 'add', 'import-goodreads', 'fill', 'store']);
+const emit = defineEmits(['open', 'update:picked', 'send', 'add', 'import-goodreads', 'fill', 'recheck', 'store']);
 
 const addInput = ref(null);
 const goodreadsInput = ref(null);
@@ -60,6 +60,7 @@ function where(item) {
           <input ref="addInput" type="file" accept=".epub,.zip" multiple hidden @change="emit('add', $event)">
           <input ref="goodreadsInput" type="file" accept=".csv,text/csv" hidden @change="emit('import-goodreads', $event)">
           <KButton variant="ghost" :working="importing" @click="goodreadsInput.click()">{{ importing ? 'Importing' : 'Import from Goodreads' }}</KButton>
+          <KButton variant="ghost" :disabled="enriching || !items.length" @click="emit('recheck')">Recheck details</KButton>
           <KButton :working="enriching" @click="emit('fill')">{{ enriching ? `Filling ${enrichmentJob.current} of ${enrichmentJob.total}` : 'Fill missing details' }}</KButton>
           <KButton variant="primary" :working="adding" @click="addInput.click()">{{ adding ? 'Adding' : 'Add books' }}</KButton>
         </div>

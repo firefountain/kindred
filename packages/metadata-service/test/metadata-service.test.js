@@ -207,7 +207,7 @@ test('supports an injected fetch for default providers', () => {
   // registry.list() is ordered by descending priority.
   assert.deepEqual(
     service.registry.list().map(provider => provider.id),
-    ['openLibrary', 'googleBooks', 'libraryOfCongress', 'crossref'],
+    ['openLibrary', 'googleBooks', 'appleBooks', 'libraryOfCongress', 'wikidata', 'crossref'],
   );
 });
 

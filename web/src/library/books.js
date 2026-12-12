@@ -8,6 +8,8 @@ export const EDIT_FIELDS = [
 const SOURCES = {
   openLibrary: 'Open Library',
   googleBooks: 'Google Books',
+  appleBooks: 'Apple Books',
+  wikidata: 'Wikidata',
   libraryOfCongress: 'Library of Congress',
   crossref: 'Crossref',
   isbndb: 'ISBNdb',
@@ -99,6 +101,13 @@ const COMPARE_FIELDS = [
 
 const isEmpty = value => value == null || value === '' || (Array.isArray(value) && !value.length);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const baseLanguage = value => { try { return new Intl.Locale(value).language; } catch { return lower(value); } };
+// "eng" and "en-US", or "DEADITE Press" and "Deadite Press", are not worth a question.
+function agrees(field, a, b) {
+  if (isEmpty(a)) return false;
+  if (field === 'language') return baseLanguage(a) === baseLanguage(b);
+  return field === 'publisher' ? lower(a) === lower(b) : same(a, b);
+}
 
 // One row per detail where a source disagrees with the book. The resolver
 // protects the book's own values, so the sources' answers are often among a
@@ -106,14 +115,23 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export function compareRows(book, result) {
   const decisions = new Map((result?.decisions || []).map(decision => [decision.field, decision]));
   const rows = [];
-  for (const [field, label] of COMPARE_FIELDS) {
+  const answersFor = field => {
     const decision = decisions.get(field);
-    if (!decision) continue;
-    const answers = [decision.winner, ...(decision.rejected || [])]
-      .filter(entry => entry && entry.source !== 'manual' && !isEmpty(entry.value) && !same(entry.value, book[field]))
-      .sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
-    if (!answers.length) continue;
-    const best = answers[0];
+    return [decision?.winner, ...(decision?.rejected || [])]
+      .filter(entry => entry && entry.source !== 'manual' && !isEmpty(entry.value))
+      .sort((a, b) => preferred(b) - preferred(a));
+    // Apple carries the publisher's own blurb for the book itself.
+    function preferred(entry) { return (entry.confidence || 0) + (field === 'description' && entry.source === 'appleBooks' ? 1 : 0); }
+  };
+  // ISBN, publisher and language describe one edition, so one source supplies
+  // all three: whoever knows the book's own ISBN, or else the surest.
+  const isbns = answersFor('isbn');
+  const edition = (isbns.find(entry => same(entry.value, book.isbn)) || isbns[0])?.source;
+  for (const [field, label] of COMPARE_FIELDS) {
+    const all = answersFor(field);
+    const best = all.find(entry => (!edition || !['isbn', 'publisher', 'language'].includes(field) || entry.source === edition)
+      && !agrees(field, book[field], entry.value));
+    if (!best) continue;
     rows.push({
       field,
       label,
@@ -121,7 +139,7 @@ export function compareRows(book, result) {
       suggested: best.value,
       source: best.source,
       confidence: best.confidence || 0,
-      other: answers.find(entry => !same(entry.value, best.value)) || null,
+      other: all.find(entry => !same(entry.value, best.value) && !agrees(field, book[field], entry.value)) || null,
       // Fill gaps by default; never replace something the book already has.
       take: isEmpty(book[field]),
     });

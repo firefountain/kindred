@@ -14,7 +14,7 @@ const props = defineProps({
   syncing: Boolean,
   removingId: { type: String, default: '' },
 });
-const emit = defineEmits(['open', 'remove', 'scan', 'sync']);
+const emit = defineEmits(['open', 'remove', 'scan', 'sync', 'recheck']);
 
 const TYPES = [['book', 'Books'], ['periodical', 'Periodicals'], ['dictionary', 'Dictionaries'], ['document', 'Documents']];
 const REMOVE = { duplicate: 'Remove this copy', leftover: 'Remove leftover', unknown: 'Remove' };
@@ -36,6 +36,7 @@ const shown = computed(() => props.items.filter(item => item.type === type.value
         <div><h1>{{ library?.name || 'Kindle' }}</h1><p class="k-muted">{{ library ? `${plural(items.length, 'item')}. ` : '' }}{{ status }}</p></div>
       </div>
       <div v-if="library" class="actions">
+        <KButton variant="ghost" :disabled="scanning || syncing" @click="emit('recheck')">Recheck details</KButton>
         <KButton :working="syncing" :disabled="scanning" @click="emit('sync')">{{ syncing ? 'Updating' : 'Update Kindle catalogue' }}</KButton>
         <KButton variant="primary" :working="scanning" @click="emit('scan')">{{ scanning ? 'Scanning' : 'Scan again' }}</KButton>
       </div>

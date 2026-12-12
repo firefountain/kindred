@@ -247,3 +247,9 @@ test('selectBestPerProvider keeps subtitle variants and identity-less queries', 
     { providerId: 'crossref', metadata: { title: 'Anything' } },
   ], {}).length, 1);
 });
+
+test('another edition of the same work still matches a book by its ISBN', () => {
+  const record = { sameWorkIsbn: '9780736638364', metadata: { title: 'Neuromancer', isbn: '9780441569564' } };
+  assert.equal(matchScore({ title: 'Neuromancer', isbn: '9780736638364' }, record), 1);
+  assert.equal(matchScore({ title: 'Neuromancer', isbn: '9780307351937' }, record), 0);
+});

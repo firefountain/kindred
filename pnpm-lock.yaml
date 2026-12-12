@@ -27,6 +27,9 @@ importers:
 
   packages/metadata-service:
     dependencies:
+      '@kindred/metadata-core':
+        specifier: workspace:*
+        version: link:../metadata-core
       '@kindred/metadata-engine':
         specifier: workspace:*
         version: link:../metadata-engine
@@ -36,6 +39,9 @@ importers:
       '@kindred/provider-annas-metadata':
         specifier: workspace:*
         version: link:../provider-annas-metadata
+      '@kindred/provider-apple-books':
+        specifier: workspace:*
+        version: link:../provider-apple-books
       '@kindred/provider-crossref':
         specifier: workspace:*
         version: link:../provider-crossref
@@ -51,12 +57,24 @@ importers:
       '@kindred/provider-open-library':
         specifier: workspace:*
         version: link:../provider-open-library
+      '@kindred/provider-wikidata':
+        specifier: workspace:*
+        version: link:../provider-wikidata
 
   packages/plugin-core: {}
 
   packages/provider-annas-archive: {}
 
   packages/provider-annas-metadata:
+    dependencies:
+      '@kindred/metadata-core':
+        specifier: workspace:*
+        version: link:../metadata-core
+      '@kindred/plugin-core':
+        specifier: workspace:*
+        version: link:../plugin-core
+
+  packages/provider-apple-books:
     dependencies:
       '@kindred/metadata-core':
         specifier: workspace:*
@@ -118,6 +136,15 @@ importers:
       fast-xml-parser:
         specifier: ^5.2.5
         version: 5.10.1
+
+  packages/provider-wikidata:
+    dependencies:
+      '@kindred/metadata-core':
+        specifier: workspace:*
+        version: link:../metadata-core
+      '@kindred/plugin-core':
+        specifier: workspace:*
+        version: link:../plugin-core
 
   packages/ui:
     dependencies:

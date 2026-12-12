@@ -39,6 +39,10 @@ The app has three places:
 - **Store** — discovery only. What you take from it lands on the Shelf.
 - **Kindle** — what is on the device, as of the last scan. Books go *out* here: pick covers on the Shelf and press **Send**, or open one book and use **Send to Kindle** (the shelf keeps its copy, and the Kindle list refreshes). The Kindle page lists second copies, leftovers and unidentified files first, and **Remove** deletes a file from the device. Books Amazon keeps in `.sdr` folders can only be removed on the Kindle itself. Editing a Kindle book and **Update Kindle catalogue** write to `metadata.calibre` on the device.
 
+### Book details
+
+Publisher, language and ISBN always come from one edition, and audiobook editions are ignored. **Recheck details** (Shelf and Kindle) walks through your books and shows your details beside what the sources say; only what you pick is saved, and the Kindle itself is not touched. Google Books refuses most requests without a key: set `GOOGLE_BOOKS_API_KEY` before starting the server to use it.
+
 ### Design language
 
 The app is ink on grey and the books bring the colour. Colours, type and shapes are the `--k-*` tokens in `packages/ui/src/styles.css`, which also states the rules for using them; light and dark follow the system setting. Run `pnpm --filter kindred-web design` to see the components. The original design canvas (screens, foundations and components) is kept as source in `docs/design`; it is a snapshot from the Claude Design canvas and needs that canvas to render.
@@ -134,3 +138,10 @@ The Store also builds reflowable EPUB "editions" from newspaper feeds (Público,
 Observador, ECO, RTP). Articles are extracted, images embedded, and the digest is
 saved to Library › Periodicals — no PDF or conversion step needed. Anna's
 Archive `content=magazine` is still the route for back issues and magazines.
+
+### Printed editions
+
+The Store also pulls the actual print replica of Público (Lisboa, Porto, Fugas,
+Ípsilon, Inimigo Público) as page images and assembles a fixed-layout PDF that
+lands in Library › Periodicals. Pages come from the same CDN the Público
+e-reader uses; no login or browser is needed.

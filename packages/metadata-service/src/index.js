@@ -1,3 +1,4 @@
+import { cleanLookupTitle, cleanTags, isAudioEdition, plainText, toIsbn13 } from '@kindred/metadata-core';
 import { resolveMetadata, selectBestPerProvider } from '@kindred/metadata-engine';
 import { createPluginRegistry } from '@kindred/plugin-core';
 import { createGoogleBooksPlugin } from '@kindred/provider-google-books';
@@ -5,7 +6,11 @@ import { createOpenLibraryPlugin } from '@kindred/provider-open-library';
 import { createCrossrefPlugin } from '@kindred/provider-crossref';
 import { createLibraryOfCongressPlugin } from '@kindred/provider-library-of-congress';
 import { createIsbndbPlugin } from '@kindred/provider-isbndb';
+import { createAppleBooksPlugin } from '@kindred/provider-apple-books';
+import { createWikidataPlugin } from '@kindred/provider-wikidata';
 import { createAnnasMetadataPlugin } from '@kindred/provider-annas-metadata';
+
+export { cleanLookupTitle, plainText, toIsbn13 };
 
 function now() {
   return globalThis.performance?.now?.() ?? Date.now();
@@ -15,14 +20,19 @@ function duration(startedAt) {
   return Number((now() - startedAt).toFixed(2));
 }
 
+function withCleanTags(metadata, limit) {
+  return metadata.tags ? { ...metadata, tags: cleanTags(metadata.tags).slice(0, limit) } : metadata;
+}
+
 function normalizeProviderResults(results = []) {
   return results
-    .filter(Boolean)
+    .filter(result => result && !isAudioEdition({ publisher: (result.metadata || result).publisher }))
     .map(result => ({
       id: result.id || null,
       providerId: result.providerId || result.source || 'unknown',
       confidence: result.confidence ?? 0.5,
-      metadata: result.metadata || result,
+      metadata: withCleanTags(result.metadata || result, 10),
+      sameWorkIsbn: result.sameWorkIsbn || '',
       evidence: result.evidence || {},
       raw: result.raw ?? null,
     }));
@@ -40,6 +50,16 @@ export function createMetadataService(options = {}) {
     registry.register(createGoogleBooksPlugin({
       ...(options.googleBooks || {}),
       fetch: options.googleBooks?.fetch || options.fetch,
+    }));
+
+    registry.register(createAppleBooksPlugin({
+      ...(options.appleBooks || {}),
+      fetch: options.appleBooks?.fetch || options.fetch,
+    }));
+
+    registry.register(createWikidataPlugin({
+      ...(options.wikidata || {}),
+      fetch: options.wikidata?.fetch || options.fetch,
     }));
 
     registry.register(createCrossrefPlugin({
@@ -67,9 +87,12 @@ export function createMetadataService(options = {}) {
         fetch: options.annasMetadata?.fetch || options.fetch,
       }));
     }
+
+    for (const id of options.off || []) registry.unregister(id);
   }
 
-  async function search(query, context = {}) {
+  async function search(input, context = {}) {
+    const query = input?.title ? { ...input, title: cleanLookupTitle(input.title, [input.authors || []].flat()) } : input;
     const startedAt = now();
     const providers = registry.list();
     const settled = await Promise.all(
@@ -148,9 +171,9 @@ export function createMetadataService(options = {}) {
         id: book?.id || 'embedded',
         source: context.baseSource || 'embedded',
         confidence: context.baseConfidence ?? 0.9,
-        metadata,
+        metadata: withCleanTags(metadata),
       },
-      ...selectBestPerProvider(searchResult.candidates, metadata),
+      ...selectBestPerProvider(searchResult.candidates, searchResult.query),
     ];
 
     return {

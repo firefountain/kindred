@@ -153,6 +153,23 @@ test('builds a publication edition into the local shelf', async () => {
   } finally { await close(); }
 });
 
+test('builds a print edition PDF into the shelf', async () => {
+  const publicationProvider = {
+    list: () => [],
+    listPrint: () => [{ id: 'publico-lisboa', name: 'Público — Lisboa' }],
+    buildPrint: async () => ({ buffer: Buffer.from('%PDF-1.4'), fileName: 'paper.pdf', title: 'Público — Lisboa — today', format: 'PDF', count: 8, cover: Buffer.from('c'), language: 'pt-PT' }),
+  };
+  const { app, added } = setup({ publications: publicationProvider });
+  const { base, close } = await start(app);
+  try {
+    const response = await fetch(`${base}/api/v1/store/publications/print/publico-lisboa/build`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const payload = await response.json();
+    assert.equal(response.status, 201);
+    assert.equal(payload.edition.count, 8);
+    assert.equal(added[0].format, 'PDF');
+  } finally { await close(); }
+});
+
 test('send prepares and uploads a shelf book', async () => {
   const { app, uploads } = setup();
   const { base, close } = await start(app);

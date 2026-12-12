@@ -11,8 +11,11 @@ const props = defineProps({
   // Without it the server falls back to its own active library, which may not
   // be the one being edited.
   libraryId: { type: String, required: true },
+  // Set while rechecking several books: { index, total }.
+  step: { type: Object, default: null },
 });
-const emit = defineEmits(['saved', 'back']);
+const emit = defineEmits(['saved', 'back', 'skip']);
+const leave = () => emit(props.step ? 'skip' : 'back');
 
 const state = metadataStore.state;
 const take = reactive({});
@@ -26,6 +29,8 @@ const covers = computed(() => state.coverCandidates.filter(cover => cover.url !=
 const count = computed(() => rows.value.filter(row => take[row.field]).length + (takeCover.value ? 1 : 0));
 
 watch(() => state.result, () => {
+  // Rechecking moves straight past a book the sources know and agree with.
+  if (props.step && state.result && !rows.value.length && props.book.coverUrl && state.providers.some(provider => provider.resultCount)) return emit('skip');
   for (const key of Object.keys(take)) delete take[key];
   for (const row of rows.value) take[row.field] = row.take;
   takeCover.value = !props.book.coverUrl && covers.value.length > 0;
@@ -61,7 +66,7 @@ function suggestedNote(row) {
 }
 
 async function save() {
-  if (!count.value) return emit('back');
+  if (!count.value) return leave();
   saving.value = true;
   saveError.value = '';
   try {
@@ -87,14 +92,14 @@ onMounted(load);
 
 <template>
   <main class="column compare">
-    <button type="button" class="back" @click="emit('back')"><ChevronLeft :size="17" aria-hidden="true" /><span class="k-book-title">{{ book.title }}</span></button>
+    <button type="button" class="back" @click="emit('back')"><ChevronLeft :size="17" aria-hidden="true" /><template v-if="step">Stop rechecking</template><span v-else class="k-book-title">{{ book.title }}</span></button>
     <div class="page-head head">
-      <div><h1>Compare sources</h1><p class="k-muted">{{ state.result ? (rows.length ? 'Pick a side for each detail. Everything else already matches.' : 'Nothing to pick. The sources agree with what you have, or had nothing to add.') : 'Asking the sources about this book.' }}</p></div>
+      <div><h1 v-if="step" class="k-book-title">{{ book.title }}</h1><h1 v-else>Compare sources</h1><p v-if="step"><strong>Book {{ step.index + 1 }} of {{ step.total }}</strong></p><p class="k-muted">{{ state.result ? (rows.length ? 'Pick a side for each detail. Everything else already matches.' : 'Nothing to pick. The sources agree with what you have, or had nothing to add.') : 'Asking the sources about this book.' }}</p></div>
       <div v-if="rows.length || covers.length" class="actions"><KButton variant="ghost" @click="pickAll(false)">Keep all mine</KButton><KButton @click="pickAll(true)">Take all suggested</KButton></div>
     </div>
 
     <div v-if="!state.result" class="waiting" role="status">
-      <template v-if="loadError"><p class="k-alarm"><strong>The sources did not answer.</strong> {{ loadError }}</p><KButton @click="load">Try again</KButton></template>
+      <template v-if="loadError"><p class="k-alarm"><strong>The sources did not answer.</strong> {{ loadError }}</p><div class="actions"><KButton @click="load">Try again</KButton><KButton v-if="step" variant="ghost" @click="leave">Skip this book</KButton></div></template>
       <p v-else><span class="working">Looking</span> This usually takes a few seconds.</p>
     </div>
 
@@ -132,7 +137,7 @@ onMounted(load);
   </main>
   <div v-if="state.result" class="savebar"><div>
     <span aria-live="polite"><strong v-if="saveError" class="k-alarm">Not saved. {{ saveError }}</strong><template v-else><strong>{{ count ? `Taking ${plural(count, 'change')}.` : 'Keeping everything as it is.' }}</strong> <span v-if="count" class="k-muted">Saved straight away.</span></template></span>
-    <div class="actions"><KButton variant="ghost" :disabled="saving" @click="emit('back')">Cancel</KButton><KButton variant="primary" :working="saving" @click="save">{{ saving ? 'Saving' : count ? `Save ${plural(count, 'change')}` : 'Done' }}</KButton></div>
+    <div class="actions"><KButton v-if="count || !step" variant="ghost" :disabled="saving" @click="leave">{{ step ? 'Skip' : 'Cancel' }}</KButton><KButton variant="primary" :working="saving" @click="save">{{ saving ? 'Saving' : count ? `Save ${plural(count, 'change')}` : step ? 'Keep mine' : 'Done' }}</KButton></div>
   </div></div>
 </template>
 

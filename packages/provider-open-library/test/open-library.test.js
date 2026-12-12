@@ -3,8 +3,10 @@ import test from 'node:test';
 import {
   buildOpenLibrarySearchUrl,
   calculateConfidence,
+  cleanDescription,
   createOpenLibraryPlugin,
   mapOpenLibraryDocument,
+  pickEdition,
 } from '../src/index.js';
 
 const DOCUMENT = {
@@ -74,7 +76,7 @@ test('searches with identified requests and returns mapped results', async () =>
     application: 'Kindred',
     contact: 'kindred@example.test',
     fetch: async (url, options) => {
-      capturedUrl = url;
+      capturedUrl ??= url; // the search; edition and description requests follow
       capturedOptions = options;
       return {
         ok: true,
@@ -153,4 +155,59 @@ test('maps MARC language codes to ISO 639-1', () => {
   for (const [marc, iso] of [['fre', 'fr'], ['fra', 'fr'], ['ger', 'de'], ['spa', 'es'], ['por', 'pt'], ['ita', 'it'], ['jpn', 'ja'], ['chi', 'zh'], ['rus', 'ru'], ['dut', 'nl']]) {
     assert.equal(mapOpenLibraryDocument({ ...DOCUMENT, language: [marc] }).metadata.language, iso);
   }
+});
+
+const edition = (title, publisher, isbn, language, over = {}) => ({
+  key: `/books/${isbn}`, title, publishers: [publisher], isbn_13: [isbn], languages: language ? [{ key: `/languages/${language}` }] : undefined, ...over,
+});
+const EDITIONS = [
+  edition('Neuromante', 'Norma', '9788445070840', 'spa', { covers: [1] }),
+  edition('Neuromancer', 'Books On Tape', '9780736638364', 'eng', { physical_format: 'Audio cassette' }),
+  edition('Neuromancer', 'Thorndike Large Print', '9780441569595', 'eng', { covers: [3] }),
+  edition('Neuromancer', 'Ace', '9780441569564', 'eng', { covers: [2] }),
+];
+
+test('pickEdition replaces an audiobook ISBN with a text edition in the same language', () => {
+  assert.equal(pickEdition(EDITIONS, { title: 'Neuromancer', isbn: '9780736638364', language: 'nl' }).publishers[0], 'Ace');
+  assert.equal(pickEdition(EDITIONS, { title: 'Neuromancer' }).publishers[0], 'Ace');
+  assert.equal(pickEdition(EDITIONS, { title: 'Neuromancer', language: 'es' }).publishers[0], 'Norma');
+  assert.equal(pickEdition(EDITIONS, { isbn: '9788445070840', language: 'en' }).publishers[0], 'Norma');
+  assert.equal(pickEdition(EDITIONS, { title: 'Neuromancer', language: 'ja' }), null);
+});
+
+test('search takes publisher, language and ISBN from one edition, never from the work lists', async () => {
+  const work = { ...DOCUMENT, title: 'Neuromancer', publisher: ['Norma', 'Ace'], language: ['spa', 'eng'], isbn: ['9788445070840', '9780736638364'] };
+  const search = async ok => (await createOpenLibraryPlugin({ fetch: async url => ({
+    ok: String(url).includes('search.json') || ok,
+    json: async () => (String(url).includes('editions.json') ? { entries: EDITIONS }
+      : String(url).includes('search.json') ? { docs: [work] }
+        : { description: { value: 'A washed-up hacker is hired for one last job in cyberspace. ([source][1])\n\n----------\nAlso in: Omnibus' } }),
+  }) }).search({ title: 'Neuromancer', isbn: '9780736638364' }))[0];
+
+  const found = await search(true);
+  assert.deepEqual([found.metadata.publisher, found.metadata.language, found.metadata.isbn], ['Ace', 'en', '9780441569564']);
+  assert.equal(found.metadata.description, 'A washed-up hacker is hired for one last job in cyberspace.');
+  assert.equal(found.sameWorkIsbn, '9780736638364');
+  // Without the edition list, unknown is better than somebody else's edition.
+  const bare = await search(false);
+  assert.deepEqual([bare.metadata.publisher, bare.metadata.language], ['', '']);
+});
+
+test('cleanDescription drops stubs', () => {
+  assert.equal(cleanDescription('Fantasy novel.'), '');
+  assert.equal(cleanDescription(undefined), '');
+});
+
+test('an ISBN filed under the wrong author falls back to title and author', async () => {
+  const asked = [];
+  const plugin = createOpenLibraryPlugin({ fetch: async url => {
+    asked.push(url);
+    if (!url.pathname.endsWith('search.json')) return { ok: true, json: async () => ({}) };
+    const docs = url.searchParams.has('isbn')
+      ? [{ key: '/works/OL1W', title: 'Forever War', author_name: ['Robert Graham'], isbn: ['9780575111448'] }]
+      : [{ key: '/works/OL2W', title: 'The Forever War', author_name: ['Joe Haldeman'] }, { key: '/works/OL3W', title: 'The Forever War Companion', author_name: ['Joe Haldeman'] }];
+    return { ok: true, json: async () => ({ docs }) };
+  } });
+  const found = await plugin.search({ title: 'The Forever War', authors: ['Haldeman, Joe'], isbn: '9780575111448' });
+  assert.deepEqual(found.map(record => [record.id, record.sameWorkIsbn]), [['/works/OL2W', '9780575111448']]);
 });

@@ -143,3 +143,25 @@ test('metadata cache is a bounded LRU', async () => {
   assert.equal(cache.get('old'), undefined);
   cache.clear();
 });
+
+test('enrichLibraryItem never mixes publisher, language and ISBN from different editions', async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async url => {
+    const { host, pathname } = new URL(String(url));
+    if (host.includes('openlibrary.org')) return jsonResponse(pathname.endsWith('editions.json')
+      ? { entries: [{ key: '/books/OL1M', title: 'Emma', isbn_13: ['9780141439587'], languages: [{ key: '/languages/eng' }] }] }
+      : { docs: [{ key: '/works/OL1W', title: 'Emma', author_name: ['Jane Austen'], publisher: ['Norma', 'Penguin'], language: ['spa', 'eng'], isbn: ['9780141439587'] }] });
+    if (host.includes('googleapis.com')) return jsonResponse({ items: [{ id: 'g', volumeInfo: { title: 'Emma', authors: ['Jane Austen'], publisher: 'Alma', language: 'es', industryIdentifiers: [{ type: 'ISBN_13', identifier: '9780307351937' }] } }] });
+    return jsonResponse({ message: { items: [] }, results: [] });
+  };
+  // A fresh module: the shared service keeps the first fetch it was given.
+  const { enrichLibraryItem } = await import('../src/enrichment.js?editions');
+  const book = { id: 'e', type: 'book', title: 'Emma', authors: ['Austen, Jane'], metadataSource: {} };
+  const fresh = await enrichLibraryItem(book);
+  assert.ok([['9780141439587', 'en', ''], ['9780307351937', 'es', 'Alma']].some(edition => edition.join() === [fresh.isbn, fresh.language, fresh.publisher || ''].join()));
+  // A book that already names its edition gets nothing from another one.
+  const known = await enrichLibraryItem({ ...book, id: 'f', isbn: '9780141439587' });
+  assert.equal(known.publisher || '', '');
+  assert.equal(known.language, 'en');
+});

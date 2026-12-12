@@ -1,4 +1,4 @@
-import { normalizeIsbn, normalizeMetadata, toIsbn13 } from '@kindred/metadata-core';
+import { isAudioEdition, normalizeIsbn, normalizeMetadata, toIsbn13 } from '@kindred/metadata-core';
 import { defineMetadataPlugin } from '@kindred/plugin-core';
 
 const DEFAULT_BASE_URL = 'https://openlibrary.org';
@@ -19,8 +19,11 @@ const SEARCH_FIELDS = [
   'edition_key',
 ].join(',');
 
-function first(value) {
-  return Array.isArray(value) ? value[0] : value;
+// A work lists the publishers and languages of every edition ever printed, so
+// a value from it is only usable when there is no choice to make.
+function only(value) {
+  const values = cleanArray(value);
+  return values.length === 1 ? values[0] : '';
 }
 
 function cleanArray(value) {
@@ -67,19 +70,76 @@ export function pickIsbn(values, queriedIsbn = '') {
     || '';
 }
 
+const editionIsbns = edition => [...(edition.isbn_13 || []), ...(edition.isbn_10 || [])];
+const editionLanguage = edition => mapMarcLanguage(String(edition.languages?.[0]?.key || '').replace('/languages/', ''));
+const plainTitle = value => String(value || '').toLowerCase().replace(/^(the|a|an) /, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+function sharesAuthor(document, authors) {
+  const words = names => new Set(names.join(' ').toLowerCase().match(/\p{L}{3,}/gu) || []);
+  const wanted = words(authors);
+  const found = words(cleanArray(document.author_name));
+  return !wanted.size || !found.size || [...wanted].some(word => found.has(word));
+}
+
+/**
+ * The one edition whose details describe the reader's book: the edition with
+ * the queried ISBN, unless that is an audiobook, then the best-described text
+ * edition in the same language.
+ */
+export function pickEdition(editions = [], query = {}, workTitle = '') {
+  const wanted = toIsbn13(query.isbn);
+  const isAudio = edition => isAudioEdition({ format: edition.physical_format, publisher: (edition.publishers || []).join(' ') });
+  const exact = wanted ? editions.find(edition => editionIsbns(edition).some(isbn => toIsbn13(isbn) === wanted)) : null;
+  if (exact && !isAudio(exact)) return exact;
+
+  const titles = [plainTitle(query.title), plainTitle(workTitle)].filter(Boolean);
+  const sameTitle = edition => titles.includes(plainTitle(edition.title));
+  const readable = editions.filter(edition => !isAudio(edition)
+    && !/large (print|type)/i.test(`${edition.physical_format} ${(edition.publishers || []).join(' ')}`));
+  const common = new Map();
+  for (const edition of readable.filter(sameTitle)) {
+    const code = editionLanguage(edition);
+    if (code) common.set(code, (common.get(code) || 0) + 1);
+  }
+  const language = (exact && editionLanguage(exact))
+    || mapMarcLanguage(String(query.language || '').split(/[-_]/)[0])
+    || [...common].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+
+  const score = edition => (editionLanguage(edition) && editionLanguage(edition) === language ? 4 : 0)
+    + (sameTitle(edition) ? 4 : 0)
+    + (edition.isbn_13?.length ? 2 : 0)
+    + (edition.publishers?.length ? 2 : 0)
+    + (edition.covers?.[0] > 0 ? 1 : 0)
+    + (/e-?book|electronic/i.test(edition.physical_format || '') ? 1 : 0);
+  return readable
+    .filter(edition => !language || !editionLanguage(edition) || editionLanguage(edition) === language)
+    .sort((a, b) => score(b) - score(a))[0] || null;
+}
+
+// Open Library descriptions are Markdown with source links and "see also" lists.
+export function cleanDescription(value) {
+  const text = String(typeof value === 'object' ? value?.value ?? '' : value ?? '')
+    .split(/\r?\n\s*-{4,}/)[0]
+    .replace(/\(?\[(source|[^\]]*)\]\s*(?:\[\d+\]|\([^)]*\))\)?/gi, (match, label) => (/^source$/i.test(label) ? '' : label))
+    .replace(/^\s*\[\d+\]:.*$/gm, '')
+    .replace(/\*+|_{2,}/g, '')
+    .trim();
+  return text.length < 40 ? '' : text;
+}
+
 function normalizeKey(value) {
   const key = String(value || '').trim();
   if (!key) return '';
   return key.startsWith('/') ? key : `/works/${key}`;
 }
 
-function coverFromDocument(document, coversUrl) {
-  if (!document.cover_i) return null;
+function coverFromId(coverId, coversUrl) {
+  if (!(coverId > 0)) return null;
 
   return {
-    url: `${coversUrl}/b/id/${document.cover_i}-L.jpg?default=false`,
-    sourceUrl: `${coversUrl}/b/id/${document.cover_i}.json`,
-    coverId: document.cover_i,
+    url: `${coversUrl}/b/id/${coverId}-L.jpg?default=false`,
+    sourceUrl: `${coversUrl}/b/id/${coverId}.json`,
+    coverId,
     size: 'large',
   };
 }
@@ -87,16 +147,18 @@ function coverFromDocument(document, coversUrl) {
 export function mapOpenLibraryDocument(document, options = {}) {
   const coversUrl = options.coversUrl || DEFAULT_COVERS_URL;
   const isbn = cleanArray(document.isbn);
-  const chosenIsbn = pickIsbn(isbn, options.queryIsbn);
+  const { edition = null, description = '' } = options;
+  const chosenIsbn = pickIsbn(edition ? editionIsbns(edition) : isbn, options.queryIsbn);
   const workKey = normalizeKey(document.key);
-  const editionKeys = cleanArray(document.edition_key);
+  const editionKeys = edition?.key ? [edition.key.replace('/books/', '')] : cleanArray(document.edition_key);
 
   const metadata = normalizeMetadata({
     title: document.title,
     subtitle: document.subtitle,
     authors: cleanArray(document.author_name),
-    publisher: first(document.publisher),
-    language: mapMarcLanguage(first(document.language)),
+    publisher: edition ? edition.publishers?.[0] : only(document.publisher),
+    language: edition ? editionLanguage(edition) : mapMarcLanguage(only(document.language)),
+    description: cleanDescription(description),
     isbn: chosenIsbn,
     tags: cleanArray(document.subject),
     identifiers: {
@@ -104,13 +166,14 @@ export function mapOpenLibraryDocument(document, options = {}) {
       openLibraryEdition: editionKeys[0] || '',
       ...(chosenIsbn ? { isbn: chosenIsbn } : {}),
     },
-    cover: coverFromDocument(document, coversUrl),
+    cover: coverFromId(edition?.covers?.[0], coversUrl) || coverFromId(document.cover_i, coversUrl),
   });
 
   return {
     id: workKey || editionKeys[0] || metadata.isbn || metadata.title,
     providerId: 'openLibrary',
     confidence: calculateConfidence(document),
+    sameWorkIsbn: options.queryIsbn && (options.sameWork || isbn.some(value => toIsbn13(value) === toIsbn13(options.queryIsbn))) ? options.queryIsbn : '',
     metadata,
     evidence: {
       title: workKey ? [`Open Library work ${workKey}`] : [],
@@ -187,26 +250,56 @@ export function createOpenLibraryPlugin(options = {}) {
     throw new TypeError('Open Library provider requires fetch().');
   }
 
+  // Details are a bonus: if either request fails the search result still stands.
+  async function loadDetails(document, query, signal) {
+    const workKey = normalizeKey(document.key);
+    if (!workKey.startsWith('/works/')) return {};
+    const get = async path => {
+      try {
+        const response = await transport(new URL(path, options.baseUrl || DEFAULT_BASE_URL), { headers: createHeaders(options), signal });
+        return response.ok ? await response.json() : {};
+      } catch { return {}; }
+    };
+    // ponytail: first 200 editions only; page through if a classic picks badly.
+    const [work, editions] = await Promise.all([get(`${workKey}.json`), get(`${workKey}/editions.json?limit=200`)]);
+    return { description: work.description, edition: pickEdition(editions.entries, query, document.title) };
+  }
+
   async function search(query, context = {}) {
     const controller = new AbortController();
     const timeoutMs = Number(context.timeoutMs || options.timeoutMs) || 8000;
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const url = buildOpenLibrarySearchUrl(query, options);
-      const response = await transport(url, {
-        headers: createHeaders(options),
-        signal: controller.signal,
-      });
+      const find = async terms => {
+        const response = await transport(buildOpenLibrarySearchUrl(terms, options), {
+          headers: createHeaders(options),
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          throw new Error(`Open Library request failed with status ${response.status}.`);
+        }
+        return (await response.json()).docs || [];
+      };
 
-      if (!response.ok) {
-        throw new Error(`Open Library request failed with status ${response.status}.`);
+      let docs = await find(query);
+      let sameWork = false;
+      const authors = cleanArray(query?.authors || query?.author);
+      // An ISBN can be unknown, or filed under the wrong book. Then the title and
+      // author decide, and only an exact match of both will do.
+      if (query?.isbn && query.title && authors.length && !docs.some(document => sharesAuthor(document, authors))) {
+        docs = (await find({ ...query, isbn: '' }))
+          .filter(document => plainTitle(document.title) === plainTitle(query.title) && sharesAuthor(document, authors));
+        sameWork = true;
       }
+      // Only the book being looked for is worth two more requests.
+      const best = docs.find(document => plainTitle(document.title) === plainTitle(query?.title)) || docs[0];
+      const details = best ? await loadDetails(best, query, controller.signal) : {};
 
-      const payload = await response.json();
-
-      return (payload.docs || [])
-        .map(document => mapOpenLibraryDocument(document, { ...options, queryIsbn: query?.isbn }))
+      return docs
+        .map(document => mapOpenLibraryDocument(document, {
+          ...options, queryIsbn: query?.isbn, sameWork, ...(document === best ? details : {}),
+        }))
         .filter(result => result.metadata.title);
     } catch (error) {
       if (error.name === 'AbortError') {

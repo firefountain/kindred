@@ -172,7 +172,29 @@ export function createStoreRouter(options = {}) {
   });
 
   router.get('/publications', (_req, res) => {
-    return res.json({ publications: publications.list() });
+    return res.json({ publications: publications.list(), print: publications.listPrint() });
+  });
+
+  router.post('/publications/print/:id/build', async (req, res) => {
+    try {
+      const edition = await publications.buildPrint(req.params.id, { date: req.body?.date, maxPages: req.body?.maxPages });
+      const md5 = crypto.createHash('md5').update(edition.buffer).digest('hex');
+      const result = await local.addBook({
+        buffer: edition.buffer,
+        md5,
+        fileName: edition.fileName,
+        type: 'periodical',
+        format: 'PDF',
+        title: edition.title,
+        language: edition.language,
+        publisher: edition.title.split(' — ')[0],
+        tags: ['news', 'print edition'],
+        cover: edition.cover,
+      });
+      return res.status(201).json({ item: result.item, duplicate: result.duplicate, edition: { title: edition.title, count: edition.count } });
+    } catch (error) {
+      return res.status(502).json({ error: error.message });
+    }
   });
 
   router.post('/publications/:id/build', async (req, res) => {

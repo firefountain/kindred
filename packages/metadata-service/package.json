@@ -8,8 +8,11 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@kindred/metadata-core": "workspace:*",
     "@kindred/metadata-engine": "workspace:*",
     "@kindred/plugin-core": "workspace:*",
+    "@kindred/provider-apple-books": "workspace:*",
+    "@kindred/provider-wikidata": "workspace:*",
     "@kindred/provider-google-books": "workspace:*",
     "@kindred/provider-open-library": "workspace:*",
     "@kindred/provider-crossref": "workspace:*",

@@ -19,6 +19,7 @@ const message = ref('');
 const downloads = ref([]);
 const tracked = ref({});
 const publications = ref([]);
+const printEditions = ref([]);
 const building = ref('');
 let poller = null;
 
@@ -77,7 +78,7 @@ async function clearKey() {
 }
 
 async function loadPublications() {
-  try { publications.value = (await call('/publications')).publications || []; }
+  try { const payload = await call('/publications'); publications.value = payload.publications || []; printEditions.value = payload.print || []; }
   catch { /* none */ }
 }
 
@@ -88,6 +89,20 @@ async function buildEdition(publication) {
   try {
     const payload = await call(`/publications/${publication.id}/build`, { method: 'POST', body: JSON.stringify({ limit: 10 }) });
     message.value = `Added “${payload.edition.title}” (${payload.edition.count} articles) to Library › Periodicals.`;
+  } catch (error) {
+    message.value = error.message;
+  } finally {
+    building.value = '';
+  }
+}
+
+async function buildPrint(edition) {
+  if (building.value) return;
+  building.value = edition.id;
+  message.value = `Downloading “${edition.name}” print edition… (may take a minute)`;
+  try {
+    const payload = await call(`/publications/print/${edition.id}/build`, { method: 'POST', body: JSON.stringify({}) });
+    message.value = `Added “${payload.edition.title}” (${payload.edition.count} pages) to Library › Periodicals.`;
   } catch (error) {
     message.value = error.message;
   } finally {
