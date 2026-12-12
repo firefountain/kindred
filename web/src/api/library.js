@@ -140,3 +140,8 @@ export function getJob(id, options = {}) {
 export function getRecommendations(libraryId, itemId) {
   return apiRequest(`/api/v1/libraries/${libraryId}/items/${itemId}/recommendations`);
 }
+
+// Suggestions from every book. `start` begins looking up the ones not known yet.
+export function getSuggestions(start = false) {
+  return apiRequest('/api/v1/recommendations', { method: 'POST', body: { start } });
+}

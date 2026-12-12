@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { ChevronLeft } from 'lucide-vue-next';
 import { KBookCover, KButton, KPairMark } from '@kindred/ui';
+import SuggestionGrid from '../components/SuggestionGrid.vue';
 import { getRecommendations } from '../api/library.js';
 import { authorsLine, formatBytes, isFieldChanged, isKindleFolder, plural, sourceName } from '../library/books.js';
 
@@ -140,17 +141,7 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
       <p v-if="next.error" class="k-alarm" role="alert">{{ next.error }} <KButton variant="ghost" @click="loadNext">Try again</KButton></p>
       <template v-for="group in next.groups" :key="group.id">
         <h3>{{ group.title }}</h3>
-        <ul>
-          <li v-for="book in group.books" :key="book.id">
-            <a :href="book.url" target="_blank" rel="noreferrer">
-              <span class="cover"><KBookCover :src="book.coverUrl" :title="book.title" :author="authorsLine(book)" /></span>
-              <span class="k-book-title">{{ book.title }}</span>
-            </a>
-            <p v-if="group.id === 'similar'">{{ authorsLine(book) }}</p>
-            <p v-if="book.why" class="k-muted">{{ book.why }}</p>
-            <KButton :aria-label="`Find ${book.title} in the Store`" @click="emit('store', `${book.title} ${book.authors[0] || ''}`.trim())">Find in Store</KButton>
-          </li>
-        </ul>
+        <SuggestionGrid :books="group.books" :byline="group.id === 'similar'" @store="query => emit('store', query)" />
       </template>
     </section>
   </main>
@@ -166,15 +157,8 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
 .mini + span:not(.mini) { margin-left: 8px; }
 .next { margin-top: 56px; padding-top: 24px; border-top: 2px solid var(--k-ink); scroll-margin-top: 80px; outline: 0; }
 .next > p:empty { display: none; }
+.next h2 { font-size: 26px; }
 .next h3 { margin: 28px 0 14px; font-size: 18px; }
-.next ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 28px 24px; }
-.next li { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 14px; }
-.next a { display: flex; flex-direction: column; gap: 10px; color: inherit; text-decoration: none; font-size: 16px; line-height: 1.25; overflow-wrap: anywhere; }
-.next a:hover .k-book-title { text-decoration: underline; text-underline-offset: 4px; }
-.next .cover { display: flex; align-items: flex-end; height: 210px; border-bottom: 2px solid var(--k-ink); font-size: 13px; }
-.next .cover .k-cover { max-width: 136px; max-height: 208px; }
-.next li p:last-of-type { margin-bottom: 6px; }
-.next li .k-button { margin-top: auto; align-self: flex-start; }
 .book { max-width: 1180px; padding-top: 24px; }
 .layout { display: flex; flex-wrap: wrap; gap: 36px 64px; padding-top: 16px; }
 .side { flex: 1 1 280px; max-width: 320px; display: flex; flex-direction: column; gap: 20px; }

@@ -7,3 +7,4 @@ export const getStoreStatus = () => apiRequest('/api/v1/store/status');
 export const saveStoreKey = key => apiRequest('/api/v1/store/key', { method: 'PUT', body: { key } });
 export const forgetStoreKey = () => apiRequest('/api/v1/store/key', { method: 'DELETE' });
 export const moveBooksFolder = path => apiRequest('/api/v1/settings/books-folder', { method: 'POST', body: { path } });
+export const hideSuggestion = ({ title, authors }, hidden) => apiRequest('/api/v1/settings/hidden', { method: 'POST', body: { title, authors, hidden } });

@@ -16,7 +16,7 @@ import { createLocalStore } from './localStore.js';
 import { expandBookUploads, ARCHIVE_EXTENSIONS } from './archiveIntake.js';
 import { prepareReviewedBook, matchReviewedMetadata } from './importPreparation.js';
 import { plainText, enrichLibraryItem, searchMetadataForItem, useMetadataService } from './enrichment.js';
-import { createRecommender } from '@kindred/metadata-service';
+import { createLibraryRecommender, createRecommender } from '@kindred/metadata-service';
 import { createSettings, createSettingsRouter } from './settings.js';
 
 const PORT = Number(process.env.PORT || 4311);
@@ -109,7 +109,11 @@ export function createApp(options = {}) {
   const store = createLibraryStore(DATA_DIR);
   const settings = options.settings || createSettings(DATA_DIR);
   useMetadataService(settings.metadata);
-  const recommend = options.recommend || createRecommender();
+  const recommend = options.recommend || createRecommender({ cacheFile: path.join(DATA_DIR, 'recommendations.json') });
+  const forYou = createLibraryRecommender(recommend);
+  // Hidden suggestions are left out the same way as books already here.
+  const ownedBooks = () => [...Object.values(store.read().libraries).flatMap(library => library.items || []), ...settings.hidden()];
+  const canRecommend = () => settings.sources().find(source => source.id === 'openLibrary').enabled;
   const local = options.local || createLocalStore(store, { dataDir: DATA_DIR, booksDir: settings.booksDir, fetchImage: options.fetchImage || fetchImage });
   local.ensureShelf();
   const jobs = new Map();
@@ -450,13 +454,19 @@ export function createApp(options = {}) {
   app.get('/api/v1/libraries/:libraryId/items/:itemId/recommendations', async (req, res) => {
     const item = findItem(req.params.libraryId, req.params.itemId);
     if (!item) return res.status(404).json({ error: 'Library item not found' });
-    if (!settings.sources().find(source => source.id === 'openLibrary').enabled) return res.json({ off: true });
+    if (!canRecommend()) return res.json({ off: true });
     try {
-      const owned = Object.values(store.read().libraries).flatMap(library => library.items || []);
-      return res.json(await recommend(item, owned));
+      return res.json(await recommend(item, ownedBooks()));
     } catch (error) {
       return res.status(502).json({ error: error.message });
     }
+  });
+
+  // Answers at once with what is known; `start` looks up the rest in the background.
+  app.post('/api/v1/recommendations', async (req, res) => {
+    if (!canRecommend()) return res.json({ off: true });
+    try { return res.json(await forYou(ownedBooks(), { start: req.body?.start === true })); }
+    catch (error) { return res.status(500).json({ error: error.message }); }
   });
 
   app.post('/api/v1/libraries/:libraryId/items/:itemId/enrich', async (req, res) => {

@@ -1,7 +1,7 @@
 import { isAudioEdition, normalizeIsbn, normalizeMetadata, toIsbn13 } from '@kindred/metadata-core';
 import { defineMetadataPlugin } from '@kindred/plugin-core';
 
-export { createRecommender } from './recommend.js';
+export { createLibraryRecommender, createRecommender } from './recommend.js';
 
 const DEFAULT_BASE_URL = 'https://openlibrary.org';
 const DEFAULT_COVERS_URL = 'https://covers.openlibrary.org';

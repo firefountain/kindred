@@ -11,7 +11,7 @@ import { createWikidataPlugin } from '@kindred/provider-wikidata';
 import { createAnnasMetadataPlugin } from '@kindred/provider-annas-metadata';
 
 export { cleanLookupTitle, plainText, toIsbn13 };
-export { createRecommender } from '@kindred/provider-open-library';
+export { createLibraryRecommender, createRecommender } from '@kindred/provider-open-library';
 
 function now() {
   return globalThis.performance?.now?.() ?? Date.now();

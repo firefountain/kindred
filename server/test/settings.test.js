@@ -99,3 +99,17 @@ test('choosing a folder: cancel changes nothing, a choice is kept alongside the 
   assert.equal(settings.booksDir(), dataDir);
   assert.equal(settings.sources().find(source => source.id === 'googleBooks').hasKey, true);
 });
+
+test('hidden suggestions are kept, can come back, and leave the rest alone', async t => {
+  const { settings, call } = await start(t);
+  await call('PATCH', '/', { keys: { googleBooks: 'kept' } });
+  const dune = { title: 'Dune', authors: ['Frank Herbert'] };
+  await call('POST', '/hidden', { ...dune, hidden: true });
+  await call('POST', '/hidden', { ...dune, hidden: true });
+  const reply = await call('POST', '/hidden', { title: 'It', authors: ['Stephen King'], hidden: true });
+  assert.deepEqual(reply.body.hidden.map(book => book.title), ['Dune', 'It']);
+  assert.equal(source(reply, 'googleBooks').hasKey, true);
+  await call('POST', '/hidden', { ...dune, hidden: false });
+  assert.deepEqual(settings.hidden().map(book => book.title), ['It']);
+  for (const body of [{}, { title: '', authors: [], hidden: true }, { title: 'X', authors: 'Y', hidden: true }, { title: 'X', authors: [] }]) assert.equal((await call('POST', '/hidden', body)).status, 400);
+});

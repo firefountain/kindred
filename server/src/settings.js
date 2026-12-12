@@ -26,11 +26,11 @@ export function createSettings(dataDir, { env = process.env, createService = cre
   function read() {
     try {
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return { sources: saved.sources || {}, keys: saved.keys || {}, booksDir: saved.booksDir || '' };
+      return { sources: saved.sources || {}, keys: saved.keys || {}, booksDir: saved.booksDir || '', hidden: saved.hidden || [] };
     } catch (error) {
       // A damaged file must not be mistaken for an empty one and written over.
       if (error.code !== 'ENOENT') throw new Error(`Settings could not be read from ${file}: ${error.message}`);
-      return { sources: {}, keys: {}, booksDir: '' };
+      return { sources: {}, keys: {}, booksDir: '', hidden: [] };
     }
   }
   const keyOf = (source, saved) => (source.key && (env[source.key] || saved.keys[source.id])) || '';
@@ -52,7 +52,7 @@ export function createSettings(dataDir, { env = process.env, createService = cre
 
   function update(patch) {
     const saved = read();
-    const next = { sources: { ...saved.sources, ...patch.sources }, keys: { ...saved.keys, ...patch.keys }, booksDir: patch.booksDir ?? saved.booksDir };
+    const next = { sources: { ...saved.sources, ...patch.sources }, keys: { ...saved.keys, ...patch.keys }, booksDir: patch.booksDir ?? saved.booksDir, hidden: patch.hidden ?? saved.hidden };
     for (const [id, key] of Object.entries(next.keys)) if (!key) delete next.keys[id];
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(next, null, 2), { mode: 0o600 });
     fs.renameSync(`${file}.tmp`, file);
@@ -86,7 +86,14 @@ export function createSettings(dataDir, { env = process.env, createService = cre
     return providers.map(({ providerId, resultCount, error }) => ({ id: providerId, ok: !error, found: resultCount, error: error?.message || '' }));
   }
 
-  return { file, booksDir: () => read().booksDir, sources, update, metadata, check };
+  // Books never to suggest again: read elsewhere, or not wanted.
+  const hidden = () => read().hidden;
+  function hide({ title, authors }, on) {
+    const same = book => book.title === title && book.authors.join() === authors.join();
+    update({ hidden: [...hidden().filter(book => !same(book)), ...(on ? [{ title, authors }] : [])] });
+  }
+
+  return { file, hidden, hide, booksDir: () => read().booksDir, sources, update, metadata, check };
 }
 
 // The Mac's own folder window. Resolves to '' when the person cancels.
@@ -119,6 +126,7 @@ export function createSettingsRouter(settings, { local, pickFolder = process.pla
   const view = () => ({
     sources: settings.sources(),
     dataDir: path.dirname(settings.file),
+    hidden: settings.hidden(),
     booksDir: local?.booksDir() || '',
     canPickFolder: Boolean(pickFolder),
   });
@@ -144,6 +152,13 @@ export function createSettingsRouter(settings, { local, pickFolder = process.pla
     if (!path.isAbsolute(folder)) return res.status(400).json({ error: 'Give the full path of the folder' });
     const result = local.moveBooks(path.resolve(folder), booksDir => settings.update({ booksDir }));
     return res.json({ ...view(), ...result });
+  }));
+  router.post('/hidden', answer((req, res) => {
+    const { title, authors, hidden } = req.body || {};
+    const isText = value => typeof value === 'string' && value.length > 0 && value.length <= 500;
+    if (!isText(title) || !Array.isArray(authors) || authors.length > 10 || !authors.every(isText) || typeof hidden !== 'boolean') return res.status(400).json({ error: 'Which book to hide is not clear' });
+    settings.hide({ title, authors }, hidden);
+    return res.json(view());
   }));
   router.post('/check', answer(async (_req, res) => res.json({ results: await settings.check() })));
   return router;

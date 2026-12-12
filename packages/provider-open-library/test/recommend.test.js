@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createRecommender, rankSimilar, topics } from '../src/recommend.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { combine, createLibraryRecommender, createRecommender, rankSimilar, topics } from '../src/recommend.js';
 
 const doc = (title, author, subject, extra = {}) => ({ key: `/works/${title}`, title, author_name: [author], author_key: [`key ${author}`], subject, ratings_average: 4, ratings_count: 50, ...extra });
 const SF = 'Fiction, science fiction, general';
@@ -28,7 +31,7 @@ test('puts the next book first, leaves out owned books and bundles, and remember
     const q = url.searchParams.get('q');
     const docs = q.startsWith('title:') ? [series[1]] : q.startsWith('series_key') ? series
       : q.startsWith('author_key') ? [...series, doc('Idoru', 'William Gibson', []), doc('Sprawl Boxed Set', 'William Gibson', []), doc('Anthology', 'Someone Else', [])]
-        : [doc('Snow Crash', 'Neal Stephenson', [SF, 'Hackers']), doc('Another', 'Neal Stephenson', [SF, 'Hackers']), doc('Owned One', 'Pat Cadigan', [SF, 'Hackers'])];
+        : [doc('Book Five', 'James Corey', [SF, 'Hackers'], { series_key: ['S2'], series_position: ['5'] }), doc('Snow Crash', 'Neal Stephenson', [SF, 'Hackers']), doc('Another', 'Neal Stephenson', [SF, 'Hackers']), doc('Owned One', 'Pat Cadigan', [SF, 'Hackers'])];
     return { ok: true, json: async () => ({ docs }) };
   } });
   const book = { title: 'Neuromancer', authors: ['Gibson, William'] };
@@ -51,4 +54,40 @@ test('a failed lookup is reported and not remembered', async () => {
   await assert.rejects(recommend({ title: 'X', authors: ['Y'] }), /did not answer/);
   ok = true;
   assert.deepEqual((await recommend({ title: 'X', authors: ['Y'] })).similar.books, []);
+});
+
+const book = (title, author, why = '') => ({ id: title, title, authors: [author], why });
+const result = (title, author, { series = [], byAuthor = [], similar = [], genre = '', found = true } = {}) => ({
+  title, authors: [author], found, series: { name: series.length ? 'Saga' : '', books: series }, author: { name: author, books: byAuthor }, similar: { genre, books: similar },
+});
+
+test('combining: agreement wins, nothing repeats, unmatched books do not count', () => {
+  const { series, authors, similar } = combine([
+    result('One', 'Ann Lee', { series: [book('Two', 'Ann Lee', 'Book 2')], byAuthor: [book('Two', 'Ann Lee'), book('Solo', 'Ann Lee')], similar: [book('Alone', 'X Ray'), book('Shared', 'Y Zed'), book('By an owner', 'Bo Kay')] }),
+    result('Other', 'Bo Kay', { similar: [book('Shared', 'Y Zed'), book('Also Y', 'Y Zed')] }),
+    result('Mystery file', 'Nobody', { similar: [book('Noise', 'N N')], found: false }),
+  ]);
+  assert.deepEqual(series.map(entry => [entry.title, entry.why]), [['Two', 'Saga, Book 2']]);
+  assert.deepEqual(authors.map(entry => entry.title), ['Solo']);
+  assert.deepEqual(similar.map(entry => entry.title), ['Shared', 'Alone']);
+  assert.deepEqual(similar[0].because, ['One', 'Other']);
+});
+
+test('a library is looked up in the background and survives a restart', async t => {
+  const cacheFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kindred-rec-')), 'recommendations.json');
+  t.after(() => fs.rmSync(path.dirname(cacheFile), { recursive: true, force: true }));
+  let calls = 0;
+  const options = { cacheFile, spacingMs: 0, fetch: async url => { calls += 1; return { ok: true, json: async () => ({ docs: url.searchParams.get('q').startsWith('title:') ? [doc('Neuromancer', 'William Gibson', [SF, 'Hackers'])] : [doc('Snow Crash', 'Neal Stephenson', [SF, 'Hackers'])] }) }; } };
+  const owned = [{ type: 'book', title: 'Neuromancer', authors: ['William Gibson'] }, { type: 'periodical', title: 'News' }];
+
+  const forYou = createLibraryRecommender(createRecommender(options));
+  assert.deepEqual((({ running, done, total }) => ({ running, done, total }))(await forYou(owned)), { running: false, done: 0, total: 1 });
+  assert.equal((await forYou(owned, { start: true })).running, true);
+  while ((await forYou(owned)).running) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual((await forYou(owned)).similar.map(entry => entry.title), ['Snow Crash']);
+
+  const before = calls;
+  const restarted = await createLibraryRecommender(createRecommender(options))(owned, { start: true });
+  assert.equal(restarted.done, 1);
+  assert.equal(calls, before);
 });

@@ -5,6 +5,7 @@ import { KButton, KEmptyState } from '@kindred/ui';
 import ConfirmDialog from './components/ConfirmDialog.vue';
 import BookView from './views/BookView.vue';
 import CompareView from './views/CompareView.vue';
+import ForYouView from './views/ForYouView.vue';
 import KindleView from './views/KindleView.vue';
 import SettingsView from './views/SettingsView.vue';
 import ShelfView from './views/ShelfView.vue';
@@ -21,7 +22,7 @@ const {
   scan: scanKindle, importGoodreads: runGoodreadsImport, syncToKindle, enrichMissing,
 } = useLibrary();
 
-// 'shelf' = local books (move in), 'store' = discovery, 'kindle' = what is on the device (move out).
+// 'shelf' = local books (move in), 'store' = discovery, 'foryou' = suggestions, 'kindle' = what is on the device (move out).
 const view = ref('shelf');
 const filter = ref('');
 // The open book: `selected` is the draft being edited, `saved` the stored copy.
@@ -322,6 +323,7 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     <nav class="places" aria-label="Places">
       <button type="button" :aria-current="view === 'shelf' ? 'page' : undefined" @click="show('shelf')">Shelf <span>{{ items.length }}</span></button>
       <button type="button" :aria-current="view === 'store' ? 'page' : undefined" @click="show('store')">Store</button>
+      <button type="button" :aria-current="view === 'foryou' ? 'page' : undefined" @click="show('foryou')">For you</button>
       <button type="button" :aria-current="view === 'kindle' ? 'page' : undefined" @click="show('kindle')">Kindle <span v-if="kindleLibrary">{{ kindleItems.length }}</span></button>
     </nav>
     <select v-if="shelves.length > 1" v-model="activeLibraryId" class="k-input shelf-picker" aria-label="Choose a shelf" :disabled="Boolean(selected || sendingId)" @change="picked = []; openLibrary(activeLibraryId)"><option v-for="lib in shelves" :key="lib.id" :value="lib.id">{{ lib.name }} ({{ lib.itemCount }})</option></select>
@@ -359,6 +361,7 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     @store="findInStore"
   />
   <StoreView v-else-if="view === 'store'" :shelf-items="items" :find="storeQuery" @arrived="reloadShelf" @settings="show('settings')" />
+  <ForYouView v-else-if="view === 'foryou'" @store="findInStore" @settings="show('settings')" />
   <SettingsView v-else-if="view === 'settings'" />
   <KindleView
     v-else-if="view === 'kindle'"

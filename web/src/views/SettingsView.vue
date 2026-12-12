@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { KButton } from '@kindred/ui';
-import { checkSources, forgetStoreKey, getSettings, getStoreStatus, moveBooksFolder, saveSettings, saveStoreKey } from '../api/settings.js';
+import { checkSources, forgetStoreKey, getSettings, getStoreStatus, hideSuggestion, moveBooksFolder, saveSettings, saveStoreKey } from '../api/settings.js';
+import { plural } from '../library/books.js';
 import { saveTheme, savedTheme } from '../library/theme.js';
 
 const THEMES = [['system', 'Same as this computer'], ['light', 'Light'], ['dark', 'Dark']];
@@ -46,6 +47,7 @@ async function ask() {
 const setStoreKey = key => run('store', async () => {
   try { store.value = { ...store.value, ...await (key ? saveStoreKey(key) : forgetStoreKey()) }; } finally { keys.store = ''; }
 });
+const unhide = book => run('hidden', async () => { settings.value = await hideSuggestion(book, false); });
 const folder = ref(''); // typed, where there is no folder window
 const moved = ref('');
 const chooseFolder = () => run('folder', async () => {
@@ -124,6 +126,17 @@ onMounted(load);
         </div>
       </section>
 
+      <section v-if="settings.hidden.length" aria-labelledby="set-hidden">
+        <header><h2 id="set-hidden">Hidden suggestions</h2><p class="k-muted">Books you asked Kindred not to suggest.</p></header>
+        <div class="body">
+          <details>
+            <summary>{{ plural(settings.hidden.length, 'book') }}</summary>
+            <ul><li v-for="book in settings.hidden" :key="book.title + book.authors"><span>{{ book.title }} <span class="k-muted">{{ book.authors.join(', ') }}</span></span><KButton variant="ghost" :disabled="Boolean(busy)" :aria-label="`Suggest ${book.title} again`" @click="unhide(book)">Suggest again</KButton></li></ul>
+          </details>
+          <p v-if="problem.about === 'hidden'" class="k-alarm" role="alert">{{ problem.text }}</p>
+        </div>
+      </section>
+
       <section aria-labelledby="set-files">
         <header><h2 id="set-files">Your files</h2><p class="k-muted">Pick any folder for your books, such as one in Documents or on another drive. The books on your shelf move with it.</p></header>
         <div class="body files">
@@ -164,6 +177,7 @@ li .key { grid-column: 1 / -1; padding-left: 36px; }
 .problem { grid-column: 1 / -1; padding-left: 36px; }
 .themes { display: flex; flex-wrap: wrap; gap: 4px 28px; }
 .themes label { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+summary { min-height: 44px; line-height: 44px; font-weight: 600; cursor: pointer; }
 .files { display: flex; flex-direction: column; gap: 8px; }
 .files h3 { font-size: 16px; }
 .files h3:not(:first-child) { margin-top: 16px; }

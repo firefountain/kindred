@@ -47,5 +47,7 @@
 @media (max-width: 700px) {
   .topbar, .page, .dock, .column, .notice, .savebar > div { padding-left: 16px; padding-right: 16px; }
   .topbar { gap: 8px 12px; }
+  .brand { order: -2; }
+  .gear { order: -1; }
   .dock { border-left: 0; border-top: 1px solid var(--k-line); }
 }
