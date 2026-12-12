@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
-import { BookOpen, Download, Send, Trash2, KeyRound, Search, X } from 'lucide-vue-next';
+import { BookOpen, Check, Download, Loader2, Send, Trash2, KeyRound, Search, X } from 'lucide-vue-next';
 
 const emit = defineEmits(['edit']);
 
@@ -13,10 +13,22 @@ const source = ref('');
 const results = ref([]);
 const message = ref('');
 const downloads = ref([]);
+const tracked = ref({});
 const shelf = ref([]);
 let poller = null;
 
 const configured = computed(() => Boolean(status.value.keyConfigured));
+const activeCount = computed(() => downloads.value.filter(job => job.status === 'queued' || job.status === 'downloading').length);
+const latestByMd5 = computed(() => {
+  const map = {};
+  for (const job of downloads.value) if (!map[job.md5]) map[job.md5] = job;
+  return map;
+});
+function jobFor(md5) { return tracked.value[md5] || latestByMd5.value[md5] || null; }
+function isBusy(md5) {
+  const job = jobFor(md5);
+  return Boolean(job && (job.status === 'queued' || job.status === 'downloading'));
+}
 
 async function call(path, options = {}) {
   const response = await fetch(`/api/v1/store${path}`, {
@@ -69,15 +81,20 @@ async function search() {
 }
 
 async function download(result) {
-  message.value = `Queued “${result.title}”…`;
+  if (isBusy(result.md5)) return;
+  tracked.value = { ...tracked.value, [result.md5]: { md5: result.md5, title: result.title, status: 'queued' } };
+  message.value = '';
   try {
     const payload = await call('/downloads', {
       method: 'POST',
       body: JSON.stringify({ md5: result.md5, title: result.title, source: result.source }),
     });
+    tracked.value = { ...tracked.value, [result.md5]: payload.download };
     startPolling();
-    return payload;
-  } catch (error) { message.value = error.message; }
+  } catch (error) {
+    tracked.value = { ...tracked.value, [result.md5]: { md5: result.md5, title: result.title, status: 'failed', error: error.message } };
+    message.value = error.message;
+  }
 }
 
 async function pollDownloads() {
@@ -85,9 +102,16 @@ async function pollDownloads() {
   try { payload = await call('/downloads'); } catch { return; }
   downloads.value = payload.downloads || [];
   const active = downloads.value.some(job => job.status === 'queued' || job.status === 'downloading');
-  if (!active) { stopPolling(); await loadShelf(); await loadStatus(); }
-  const failed = downloads.value.find(job => job.status === 'failed' && !job.seen);
-  if (failed) { failed.seen = true; message.value = failed.error || 'Download failed'; }
+  if (!active) {
+    stopPolling();
+    const shelfIds = new Set(shelf.value.map(item => item.id));
+    for (const job of downloads.value) {
+      if (job.status === 'done') delete tracked.value[job.md5];
+      if (job.status === 'failed') { message.value = job.error || 'Download failed'; }
+    }
+    if (downloads.value.some(job => job.status === 'done')) await loadShelf();
+    void shelfIds;
+  }
 }
 
 function startPolling() { if (!poller) poller = setInterval(pollDownloads, 1200); pollDownloads(); }
@@ -142,6 +166,7 @@ onBeforeUnmount(stopPolling);
     </section>
 
     <p v-if="message" class="message">{{ message }}</p>
+    <div v-if="activeCount" class="toast"><Loader2 :size="16" class="spin" /> Downloading {{ activeCount }} file{{ activeCount === 1 ? '' : 's' }}…</div>
 
     <section class="toolbar">
       <label><Search :size="18" /><input v-model="query" placeholder="Title, author, ISBN…" @keydown.enter="search" /></label>
@@ -149,25 +174,34 @@ onBeforeUnmount(stopPolling);
     </section>
 
     <section v-if="results.length" class="grid">
-      <article v-for="result in results" :key="result.md5" class="result">
-        <div class="cover" :style="result.coverUrl ? { backgroundImage: `url(${result.coverUrl})` } : {}">
-          <BookOpen v-if="!result.coverUrl" :size="26" />
-        </div>
-        <div class="info">
-          <h3>{{ result.title }}</h3>
-          <p>{{ result.authors?.join(', ') }}</p>
-          <small>{{ [result.year, result.format?.toUpperCase(), formatBytes(result.size)].filter(Boolean).join(' · ') }}</small>
-        </div>
-        <button class="icon" title="Download" @click="download(result)"><Download :size="17" /></button>
+      <article v-for="result in results" :key="result.md5" class="result" :class="{ busy: isBusy(result.md5) }">
+        <a class="open" :href="result.sourceUrl" target="_blank" rel="noopener">
+          <div class="cover" :style="result.coverUrl ? { backgroundImage: `url(${result.coverUrl})` } : {}">
+            <BookOpen v-if="!result.coverUrl" :size="26" />
+          </div>
+          <div class="info">
+            <h3>{{ result.title }}</h3>
+            <p>{{ result.authors?.join(', ') }}</p>
+            <small>{{ [result.year, result.format?.toUpperCase(), formatBytes(result.size)].filter(Boolean).join(' · ') }}</small>
+          </div>
+        </a>
+        <button class="dl" :class="jobFor(result.md5)?.status" :disabled="isBusy(result.md5)" @click="download(result)">
+          <Loader2 v-if="isBusy(result.md5)" :size="15" class="spin" />
+          <Check v-else-if="jobFor(result.md5)?.status === 'done'" :size="15" />
+          <Download v-else :size="15" />
+          <span>{{ isBusy(result.md5) ? (jobFor(result.md5)?.status === 'queued' ? 'Queued' : 'Downloading') : jobFor(result.md5)?.status === 'done' ? 'Done' : 'Download' }}</span>
+        </button>
       </article>
     </section>
     <section v-else-if="source" class="empty"><div><Search :size="30" /><p>No EPUBs found via {{ source }}.</p></div></section>
 
     <section v-if="downloads.length" class="downloads">
-      <h2>Downloads</h2>
-      <div v-for="job in downloads" :key="job.id" class="download">
+      <h2>Downloads <span v-if="activeCount" class="live">{{ activeCount }} active</span></h2>
+      <div v-for="job in downloads.slice(0, 8)" :key="job.id" class="download">
+        <Loader2 v-if="job.status === 'queued' || job.status === 'downloading'" :size="14" class="spin" />
+        <Check v-else-if="job.status === 'done'" :size="14" class="ok" />
         <span class="badge" :class="job.status">{{ job.status }}</span>
-        <span>{{ job.title || job.md5 }}</span>
+        <span class="dl-title">{{ job.title || job.md5 }}</span>
         <small v-if="job.error">{{ job.error }}</small>
       </div>
     </section>
@@ -215,7 +249,21 @@ onBeforeUnmount(stopPolling);
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
 .result { border: 1px solid #e0e1dc; background: #fff; border-radius: 14px; padding: 12px; display: flex; gap: 12px; align-items: flex-start; }
 .result .cover { flex: 0 0 58px; height: 84px; border: 0; border-radius: 7px; background: #e9eadf center/cover no-repeat; display: grid; place-items: center; color: #74796c; }
-.result .info { min-width: 0; flex: 1; cursor: pointer; }
+.result .open { display: flex; gap: 12px; flex: 1; min-width: 0; text-decoration: none; color: inherit; }
+.result .info { min-width: 0; flex: 1; }
+.result .cover { flex: 0 0 58px; }
+.result.busy { border-color: #b9c98a; background: #fbfdf3; }
+.dl { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #d7d9d2; background: #fff; border-radius: 8px; padding: 7px 10px; font-size: 12px; font-weight: 600; color: #393b37; white-space: nowrap; }
+.dl:disabled { cursor: default; }
+.dl.queued { border-color: #d7d9d2; color: #767a73; }
+.dl.downloading { border-color: #b9c98a; background: #eef6d9; color: #4d6a16; }
+.dl.done { border-color: #c9ddb0; color: #4d6a16; }
+.toast { position: sticky; top: 12px; z-index: 2; display: inline-flex; align-items: center; gap: 8px; background: #22251f; color: #fff; border-radius: 10px; padding: 9px 13px; font-size: 13px; width: max-content; }
+.downloads h2 .live { font-size: 11px; color: #5a7a1f; margin-left: 6px; }
+.download .ok { color: #5a7a1f; }
+.download .dl-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .result h3 { font-size: 14px; line-height: 1.35; }
 .result p { font-size: 12px; color: #777b74; margin-top: 4px; }
 .result small { display: block; margin-top: 6px; color: #9a9d97; font-size: 11px; }

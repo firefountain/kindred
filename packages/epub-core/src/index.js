@@ -23,7 +23,7 @@ const text = value => {
   return String(value);
 };
 const clean = value => String(value ?? '').trim();
-const unique = values => [...new Set(asArray(values).map(clean).filter(Boolean))];
+const unique = values => [...new Set(asArray(values).map(text).map(clean).filter(Boolean))];
 const normalizeIsbn = value => {
   const candidate = String(value || '').replace(/[^0-9X]/gi, '');
   return /^(?:\d{9}[\dX]|97[89]\d{10})$/i.test(candidate) ? candidate : '';

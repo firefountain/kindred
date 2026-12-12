@@ -10,6 +10,13 @@ function sha256(bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex');
 }
 
+function normalizeList(values) {
+  return [...new Set((Array.isArray(values) ? values : [values])
+    .map(value => (value && typeof value === 'object' ? value['#text'] ?? value.text ?? '' : value))
+    .map(value => String(value ?? '').trim())
+    .filter(Boolean))];
+}
+
 function safeName(value = 'book.epub') {
   const base = path.basename(String(value)).replace(/[^a-zA-Z0-9._ -]+/g, '_').trim() || 'book.epub';
   return base.toLowerCase().endsWith('.epub') ? base : `${base}.epub`;
@@ -89,7 +96,7 @@ export function createLocalStore(store, options = {}) {
       type: 'book',
       title: embedded.metadata.title || input.fileName || '',
       subtitle: '',
-      authors: embedded.metadata.authors || [],
+      authors: normalizeList(embedded.metadata.authors),
       isbn: embedded.metadata.isbn || '',
       asin: '',
       publisher: embedded.metadata.publisher || '',
@@ -98,7 +105,7 @@ export function createLocalStore(store, options = {}) {
       coverUrl: '',
       series: embedded.metadata.series || '',
       seriesIndex: embedded.metadata.seriesIndex ?? null,
-      tags: embedded.metadata.subjects || [],
+      tags: normalizeList(embedded.metadata.subjects),
       collections: [],
       format: 'EPUB',
       fileName: safeName(input.fileName),
