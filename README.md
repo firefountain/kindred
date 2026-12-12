@@ -41,7 +41,7 @@ The app has three places:
 
 ### Design language
 
-The app is ink on grey and the books bring the colour. Colours, type and shapes are the `--k-*` tokens in `packages/ui/src/styles.css`, which also states the rules for using them; light and dark follow the system setting. Run `pnpm --filter kindred-web design` to see the components.
+The app is ink on grey and the books bring the colour. Colours, type and shapes are the `--k-*` tokens in `packages/ui/src/styles.css`, which also states the rules for using them; light and dark follow the system setting. Run `pnpm --filter kindred-web design` to see the components. The original design canvas (screens, foundations and components) is kept as source in `docs/design`; it is a snapshot from the Claude Design canvas and needs that canvas to render.
 
 ## Repository
 

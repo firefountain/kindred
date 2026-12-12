@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Store</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&amp;family=Atkinson+Hyperlegible+Mono:wght@400;500&amp;family=Literata:opsz,wght@7..72,400..600&amp;display=swap">
+<style>
+body{margin:0}
+.k{--screen:#E5E7E2;--paper:#F3F4F1;--line:#C2C7BF;--mid:#565C55;--ink:#161917;--mark:#D6F36B;--onmark:#161917;--alarm:#A32D16}
+.k.dark{--screen:#161917;--paper:#212522;--line:#3D443F;--mid:#A6ADA5;--ink:#E9ECE6;--alarm:#FF9C82}
+.k a{color:inherit;text-decoration:none}
+.k a:hover{text-decoration:underline;text-underline-offset:4px}
+.k :focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.k button,.k input{font:inherit;color:inherit}
+.k button{cursor:pointer}
+.k button:disabled{cursor:default}
+.k .cover{transition:transform .18s cubic-bezier(.2,.8,.2,1)}
+.k .pull:enabled:hover .cover{filter:brightness(1.07)}
+@media (prefers-reduced-motion:reduce){.k .cover{transition:none}}
+</style>
+</helmet>
+<div class="{{theme}}" style="min-height: 100vh; box-sizing: border-box; background: var(--screen); color: var(--ink); font-family: 'Atkinson Hyperlegible Next', 'Segoe UI', system-ui, sans-serif; font-size: 15px; line-height: 1.4">
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; padding: 12px 32px; border-bottom: 1px solid var(--line)">
+<a href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 700"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 26 26"><rect x="3" y="3" width="8" height="20" rx="1.5" fill="var(--ink)"></rect><rect x="13.5" y="3.6" width="7" height="19" rx="1.5" transform="rotate(-11 17 23)" fill="none" stroke="var(--ink)" stroke-width="2"></rect></svg> Kindred</a>
+<nav aria-label="Places" style="display: flex; gap: 4px">
+<a href="Main.dc.html"  style="display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 8px; font-weight: 600">Shelf <span style="font-weight: 400; color: var(--mid)">12</span></a>
+<a href="Store.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 8px; font-weight: 600; background: var(--ink); color: var(--screen)">Store</a>
+<a href="Kindle.dc.html"  style="display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 8px; font-weight: 600">Kindle <span style="font-weight: 400; color: var(--mid)">18</span></a>
+</nav>
+
+</header>
+<div style="display: flex; flex-wrap: wrap">
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 28px 32px 48px">
+<h1 style="margin: 0 0 16px; font-size: 28px; line-height: 1.2; font-weight: 700; letter-spacing: -.01em">Store</h1>
+<form onSubmit="{{stop}}" style="display: flex; flex-wrap: wrap; gap: 10px">
+<label style="flex: 1 1 300px; display: flex; align-items: center; gap: 12px; min-height: 56px; box-sizing: border-box; padding: 0 18px; border: 1px solid var(--ink); border-radius: 8px; background: var(--paper)">
+<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4"></path></svg>
+<input type="search" aria-label="Search the store" value="{{q}}" onChange="{{type}}" placeholder="Title, author or ISBN" style="flex: 1; min-width: 0; border: 0; background: none; font-size: 18px; outline-offset: 10px"></label>
+<button type="submit" style="min-height: 56px; padding: 0 26px; border: 1px solid var(--ink); border-radius: 8px; background: var(--ink); color: var(--screen); font-weight: 600">Search</button>
+</form>
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; margin-top: 10px; font-size: 14px; color: var(--mid)"><span>6 EPUBs found on Anna’s Archive</span><span style="display: flex; align-items: center; gap: 4px">Member key saved <button type="button"  style="min-height: 44px; box-sizing: border-box; padding: 0 12px; border-radius: 8px; font-weight: 600; border: 1px solid transparent; background: none; font-size: 14px; color: var(--ink)">Forget key</button></span></div>
+<ul style="list-style: none; margin: 8px 0 0; padding: 0; border-top: 2px solid var(--ink)">
+<sc-for list="{{results}}" as="r" hint-placeholder-count="6">
+<li style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px 0; border-bottom: 1px solid var(--line)">
+<span aria-hidden="true" style="flex: none; width: 60px; height: 90px; border-radius: 1px 3px 3px 1px; background: {{r.bg}}"></span>
+<div style="flex: 1 1 260px; min-width: 0"><h2 style="margin: 0; font-family: Literata, Georgia, serif; font-size: 19px; line-height: 1.3; font-weight: 500">{{r.title}}</h2><div style="margin-top: 2px">{{r.author}}</div><div style="margin-top: 5px; font-family: 'Atkinson Hyperlegible Mono', monospace; font-size: 13px; color: var(--mid)">{{r.meta}}</div></div>
+<button type="button" onClick="{{r.add}}" disabled="{{r.busy}}" aria-label="{{r.aria}}" style="flex: 0 0 152px; min-height: 44px; border: 1px solid {{r.edge}}; border-radius: 8px; background: {{r.btnBg}}; color: {{r.btnInk}}; font-weight: 600">{{r.label}}</button>
+</li>
+</sc-for>
+</ul>
+</main>
+<aside aria-label="Arriving on your shelf" style="flex: 1 1 320px; box-sizing: border-box; padding: 28px 32px 48px; border-left: 1px solid var(--line)">
+<h2 style="margin: 0; font-size: 17px; line-height: 34px; font-weight: 700">Arriving on your shelf</h2>
+<div style="display: flex; align-items: flex-end; gap: 6px; min-height: 118px; margin-top: 16px; border-bottom: 2px solid var(--ink)">
+<sc-for list="{{arriving}}" as="a" hint-placeholder-count="2"><span aria-hidden="true" style="width: 60px; height: 90px; box-sizing: border-box; border-radius: 1px 3px 3px 1px; border: {{a.border}}; background: {{a.fill}}"></span></sc-for>
+</div>
+<ul aria-live="polite" style="list-style: none; margin: 6px 0 0; padding: 0">
+<sc-for list="{{arriving}}" as="a" hint-placeholder-count="2">
+<li style="padding: 12px 0; border-bottom: 1px solid var(--line)"><div style="font-family: Literata, Georgia, serif; font-weight: 500">{{a.title}}</div><div style="margin-top: 3px; font-size: 14px; color: {{a.noteInk}}">{{a.note}}</div></li>
+</sc-for>
+</ul>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"$preview":{"width":1440,"height":1060}}'>
+class Component extends DCLogic {
+  state = { q: 'H. G. Wells', jobs: { moreau: 'loading', kipps: 'failed' } };
+  timers = [];
+  componentWillUnmount() { this.timers.forEach(clearTimeout); }
+  step(id, status) { this.setState((s) => ({ jobs: { ...s.jobs, [id]: status } })); }
+  renderVals() {
+    const R = [
+      ['time', 'The Time Machine', '1895 · EPUB · 310 KB', 'radial-gradient(circle at 50% 58%, #8A5A1E 0 8px, #E9D9A8 9px 11px, #8A5A1E 12px)'],
+      ['war', 'The War of the Worlds', '1898 · EPUB · 420 KB', 'linear-gradient(#A23B22 64%, #2A1512 64%)'],
+      ['invisible', 'The Invisible Man', '1897 · EPUB · 365 KB', 'linear-gradient(90deg, #D5D9DA 0 6px, #EEF0EF 6px)'],
+      ['moreau', 'The Island of Doctor Moreau', '1896 · EPUB · 340 KB', 'radial-gradient(circle at 50% 110%, #E0B24A 0 38px, #1F5A50 39px)'],
+      ['moon', 'The First Men in the Moon', '1901 · EPUB · 512 KB', 'radial-gradient(circle at 68% 34%, #E8E6DA 0 13px, #1E2A4A 14px)'],
+      ['kipps', 'Kipps', '1905 · EPUB · 690 KB', 'repeating-linear-gradient(90deg, #7A2E45 0 6px, #8F3D55 6px 12px)'],
+    ];
+    const { q, jobs } = this.state;
+    const L = { wait: 'Waiting', loading: 'Downloading', done: 'On your shelf', failed: 'Try again' };
+    const status = (id) => (id === 'time' ? 'done' : jobs[id]);
+    const results = R.map(([id, title, meta, bg]) => {
+      const s = status(id);
+      const live = s === 'wait' || s === 'loading';
+      return { title, meta, bg, author: 'H. G. Wells', busy: live || s === 'done', label: L[s] || 'Add to shelf', aria: (L[s] || 'Add to shelf') + ': ' + title,
+        edge: s === 'done' ? 'transparent' : 'var(--ink)', btnBg: live ? 'var(--mark)' : 'transparent', btnInk: live ? 'var(--onmark)' : s === 'done' ? 'var(--mid)' : 'var(--ink)',
+        add: () => { this.step(id, 'wait'); this.timers.push(setTimeout(() => this.step(id, 'loading'), 900), setTimeout(() => this.step(id, 'done'), 3200)); } };
+    });
+    const N = { wait: 'Waiting its turn', loading: 'Downloading, then checking the file', done: 'Checked and on your shelf', failed: 'The file did not match its checksum, so it was thrown away.' };
+    const arriving = R.filter(([id]) => jobs[id]).map(([id, title, , bg]) => ({ title, note: N[jobs[id]], noteInk: jobs[id] === 'failed' ? 'var(--alarm)' : 'var(--mid)',
+      fill: jobs[id] === 'done' ? bg : jobs[id] === 'failed' ? 'transparent' : 'var(--mark)', border: jobs[id] === 'done' ? '0 solid' : jobs[id] === 'failed' ? '1.5px dashed var(--alarm)' : '1.5px solid var(--ink)' }));
+    return { theme: this.props.dark ? 'k dark' : 'k', q, type: (e) => this.setState({ q: e.target.value }), stop: (e) => e.preventDefault(), results, arriving };
+  }
+}
+</script>
+</body>
+</html>
