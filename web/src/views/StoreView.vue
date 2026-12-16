@@ -29,6 +29,12 @@ const channelInput = ref('');
 const scanning = ref(false);
 const telegramHits = ref([]);
 const printDate = ref(new Date().toISOString().slice(0, 10));
+const deepbrid = ref({ configured: false });
+const deepbridKey = ref('');
+const usenetQuery = ref('');
+const usenetResults = ref([]);
+const usenetJobs = ref([]);
+const usenetBusy = ref(false);
 const building = ref('');
 let poller = null;
 

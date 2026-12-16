@@ -185,3 +185,11 @@ user-session client, so it can read any channel the logged-in account follows.
 Anna's Archive went offline in December 2026. Kindred now treats LibGen
 (`libgen.li/.la/.vg`) as the primary source and keeps Anna's as an optional
 first try when it returns. Downloads are MD5-verified per mirror.
+
+## Usenet (Deepbrid)
+
+Store → **Usenet (Deepbrid)** searches NZBIndex for complete EPUB/PDF posts,
+fetches the NZB, and asks Deepbrid to assemble it. Only EPUB/PDF files are
+downloaded; passworded posts are rejected. Paste your Deepbrid API key once
+(stored `0600`), or set `DEEPBIRD_API_KEY`. For periodicals, the printed-edition
+and Telegram paths remain the better fit.

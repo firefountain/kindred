@@ -137,6 +137,8 @@ importers:
         specifier: ^5.2.5
         version: 5.10.1
 
+  packages/provider-usenet: {}
+
   packages/provider-wikidata:
     dependencies:
       '@kindred/metadata-core':
@@ -175,6 +177,9 @@ importers:
       '@kindred/provider-publications':
         specifier: workspace:*
         version: link:../packages/provider-publications
+      '@kindred/provider-usenet':
+        specifier: workspace:*
+        version: link:../packages/provider-usenet
       '@kindred/source-telegram':
         specifier: workspace:*
         version: link:../packages/source-telegram

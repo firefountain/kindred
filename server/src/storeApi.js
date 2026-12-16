@@ -5,6 +5,7 @@ import express from 'express';
 import { createAnnasProvider } from '@kindred/provider-annas-archive';
 import { createPublicationsProvider } from '@kindred/provider-publications';
 import { readConfig, writeConfig, readSession, createTelegramClient, scanChannels, downloadPdf, normalizeChannel } from '@kindred/source-telegram';
+import { createUsenetProvider } from '@kindred/provider-usenet';
 import { createDiskCache } from './diskCache.js';
 import { createLocalStore } from './localStore.js';
 import { COMIC_EXTENSIONS } from './comicFile.js';
@@ -48,6 +49,9 @@ export function createStoreRouter(options = {}) {
 
   const local = options.local || createLocalStore(store, { dataDir, fetchImage });
   const publications = options.publications || createPublicationsProvider();
+  const usenetJobs = new Map();
+  let usenetProvider = null;
+  let usenetKey = null;
   const lock = options.lock || (task => task());
   const upload = options.upload || uploadBookToKindle;
   const toKindle = options.toKindle || createKindleConverter(dataDir, { fetchImage });
@@ -189,6 +193,84 @@ export function createStoreRouter(options = {}) {
     pruneJobs();
     return res.json({ downloads: [...jobs.values()].map(publicJob).reverse() });
   });
+
+  function deepbridKey() {
+    if (process.env.DEEPBIRD_API_KEY) return process.env.DEEPBIRD_API_KEY;
+    try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'deepbrid.json'), 'utf8')).key || ''; }
+    catch { return ''; }
+  }
+
+  function getUsenet() {
+    const configured = deepbridKey();
+    if (usenetProvider && configured === usenetKey) return usenetProvider;
+    usenetKey = configured;
+    usenetProvider = createUsenetProvider({ key: configured });
+    return usenetProvider;
+  }
+
+  function writeDeepbridKey(key) {
+    const file = path.join(dataDir, 'deepbrid.json');
+    fs.writeFileSync(file, JSON.stringify({ key }, null, 2), { mode: 0o600 });
+    try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
+  }
+
+  router.get('/usenet/status', (_req, res) => res.json({ configured: Boolean(deepbridKey()) }));
+
+  router.put('/usenet/key', (req, res) => {
+    const key = String(req.body?.key || '').trim();
+    if (!key) return res.status(400).json({ error: 'A Deepbrid API key is required' });
+    writeDeepbridKey(key);
+    usenetProvider = null;
+    usenetKey = null;
+    return res.json({ configured: true });
+  });
+
+  router.get('/usenet/search', async (req, res) => {
+    const query = String(req.query.q || '').trim();
+    if (!query) return res.status(400).json({ error: 'q is required' });
+    try {
+      const result = await getUsenet().search(query, { kind: req.query.kind === 'periodicals' ? 'periodicals' : 'books' });
+      return res.json(result);
+    } catch (error) {
+      return res.status(502).json({ error: error.message });
+    }
+  });
+
+  router.post('/usenet/downloads', (req, res) => {
+    const provider = getUsenet();
+    if (!usenetKey) return res.status(400).json({ error: 'Set a Deepbrid key first' });
+    const nzbUrl = String(req.body?.nzbUrl || '');
+    const name = String(req.body?.name || '');
+    if (!/^https?:\/\//.test(nzbUrl)) return res.status(400).json({ error: 'A valid nzbUrl is required' });
+    const id = `us_${crypto.randomUUID()}`;
+    const job = { id, status: 'downloading', name, createdAt: new Date().toISOString() };
+    usenetJobs.set(id, job);
+    res.status(202).json({ download: job });
+
+    setImmediate(async () => {
+      try {
+        const prepared = await provider.prepare(nzbUrl);
+        job.title = prepared.files[0]?.filename || name;
+        const file = await provider.download(prepared.files[0]);
+        const result = await local.addBook({
+          buffer: file.buffer,
+          md5: file.md5,
+          fileName: file.fileName,
+          type: 'book',
+          format: file.format,
+          tags: ['usenet'],
+        });
+        job.status = 'done';
+        job.itemId = result.item.id;
+        job.duplicate = result.duplicate;
+      } catch (error) {
+        job.status = 'failed';
+        job.error = error.message;
+      }
+    });
+  });
+
+  router.get('/usenet/downloads', (_req, res) => res.json({ downloads: [...usenetJobs.values()].reverse() }));
 
   function telegramStatus() {
     const config = readConfig(dataDir);
