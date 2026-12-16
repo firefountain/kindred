@@ -137,7 +137,8 @@ export async function searchMetadataForItem(item) {
   });
 
   const errors = (search.errors || []).map(error => `${label(error.providerId)}: ${error.message || 'lookup failed'}`);
-  const found = (search.candidates || []).map(toV1Match);
+  const storygraph = await storyGraphCandidates(item).catch(() => []);
+  const found = [...(search.candidates || []).map(toV1Match), ...storygraph];
   const ranked = dedupeMetadata(found)
     .map(match => ({ ...match, score: metadataScore(item, match) }))
     .filter(match => match.score >= 25)
@@ -187,6 +188,13 @@ export async function enrichLibraryItem(item) {
     next.series = series.series;
     next.seriesIndex = series.seriesIndex;
     next.metadataSource.series = next.metadataSource.seriesIndex = series.source;
+  }
+  const insight = candidates.find(candidate => candidate.storygraph);
+  if (insight) {
+    next.storygraph = insight.storygraph;
+    next.storygraphId = insight.storygraphId || '';
+    next.storygraphUrl = insight.storygraphUrl || '';
+    next.metadataSource.storygraph = insight.source;
   }
   next.metadataMatch = {
     sources: [...new Set(candidates.map(candidate => candidate.source))],

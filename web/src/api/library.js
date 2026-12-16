@@ -154,3 +154,8 @@ export const getReading = () => apiRequest('/api/v1/reading');
 export function setReading(libraryId, itemId, percent) {
   return apiRequest(`/api/v1/libraries/${libraryId}/items/${itemId}/reading`, { method: 'PUT', body: { percent } });
 }
+
+export function getStorygraphSimilar(moods, options = {}) {
+  const query = (moods || []).slice(0, 3).join(',');
+  return apiRequest(`/api/v1/store/storygraph/similar?moods=${encodeURIComponent(query)}`, { signal: options.signal, fetch: options.fetch });
+}

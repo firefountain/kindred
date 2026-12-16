@@ -199,7 +199,7 @@ export function createLibraryStore(dataDir, options = {}) {
     return state.libraries[id];
   }
 
-  const EDITABLE = ['type','title','subtitle','authors','isbn','asin','publisher','language','description','coverUrl','series','seriesIndex','tags','collections'];
+  const EDITABLE = ['type','title','subtitle','authors','isbn','asin','publisher','language','description','coverUrl','series','seriesIndex','tags','collections','storygraph','storygraphId','storygraphUrl'];
 
   function provenanceLabel(provenance, key) {
     const entry = own(provenance, key);

@@ -6,7 +6,7 @@ import { createAnnasProvider } from '@kindred/provider-annas-archive';
 import { createPublicationsProvider } from '@kindred/provider-publications';
 import { readConfig, writeConfig, readSession, createTelegramClient, scanChannels, downloadPdf, normalizeChannel } from '@kindred/source-telegram';
 import { createUsenetProvider } from '@kindred/provider-usenet';
-import { readCookies, writeCookies, clearCookies } from './storygraph.js';
+import { readCookies, writeCookies, clearCookies, storyGraphSearch, storyGraphSimilar } from './storygraph.js';
 import { createDiskCache } from './diskCache.js';
 import { createLocalStore } from './localStore.js';
 import { COMIC_EXTENSIONS } from './comicFile.js';
@@ -227,6 +227,18 @@ export function createStoreRouter(options = {}) {
   router.delete('/storygraph/cookies', (_req, res) => {
     clearCookies();
     return res.json({ configured: false });
+  });
+
+  router.get('/storygraph/search', async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (!q) return res.status(400).json({ error: 'q is required' });
+    return res.json({ results: await storyGraphSearch(q) });
+  });
+
+  router.get('/storygraph/similar', async (req, res) => {
+    const moods = String(req.query.moods || '').split(',').map(value => value.trim()).filter(Boolean);
+    const books = await storyGraphSimilar(moods);
+    return res.json({ books: books.map(book => ({ id: `sg:${book.id}`, title: book.title, authors: book.authors, coverUrl: book.coverUrl, storygraphId: book.id, rating: book.rating })) });
   });
 
   router.get('/usenet/status', (_req, res) => res.json({ configured: Boolean(deepbridKey()) }));

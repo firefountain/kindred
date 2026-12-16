@@ -27,6 +27,25 @@ export function clearCookies() {
   try { fs.rmSync(file(), { force: true }); } catch { /* none */ }
 }
 
+export async function storyGraphSearch(query) {
+  const cookies = readCookies();
+  if (!cookies) return [];
+  const provider = createStoryGraphProvider({ cookies });
+  try { return await provider.search(query); } catch { return []; }
+}
+
+/** Books for a set of moods, with covers read from their pages. */
+export async function storyGraphSimilar(moods = []) {
+  const cookies = readCookies();
+  if (!cookies || !moods.length) return [];
+  const provider = createStoryGraphProvider({ cookies });
+  try {
+    const hits = (await provider.search(moods.slice(0, 3).join(' '))).slice(0, 4);
+    const books = await Promise.all(hits.map(hit => provider.book(hit.id).then(book => ({ ...book, id: hit.id })).catch(() => null)));
+    return books.filter(Boolean);
+  } catch { return []; }
+}
+
 /**
  * Look up one book's public page and shape it like the other metadata
  * providers. Returns [] when cookies are missing, on a challenge, or on a miss.

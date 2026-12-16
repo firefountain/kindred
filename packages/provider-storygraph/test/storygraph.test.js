@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createStoryGraphProvider, toMetadataCandidate, cleanCookie, isChallenge } from '../src/index.js';
-import { parseBookHtml, parseSearchHtml } from '../src/parse.js';
+import { parseBookHtml, parseSearchHtml, parseInsights } from '../src/parse.js';
 
 const BOOK = `<html><head>
 <script type="application/ld+json">${JSON.stringify({
@@ -65,4 +65,27 @@ test('raises on a challenge page', async () => {
     fetchImpl: async () => ({ ok: false, status: 403, async text() { return '<title>Just a moment...</title>'; } }),
   });
   await assert.rejects(() => provider.search('dune'), /fresh cookies/);
+});
+
+const REVIEWS = `<html><body><h2>Community reviews</h2><div>4.24 based on 90,528 reviews</div>
+<h3>Moods</h3><p>dark : 85% tense : 62% challenging : 53%</p>
+<h3>Pace</h3><p>17% 67% 15%</p><p>Fast Medium Slow</p>
+<h3>Plot or character driven?</h3><p>13% 61% 25%</p><p>Plot A mix Character</p>
+<h3>Strong character development?</h3><p>72% 18% 9%</p><p>Yes Complicated No</p>
+<h3>Loveable characters?</h3><p>50% 40% 8%</p><p>Yes Complicated No</p>
+<h3>Diverse cast of characters?</h3><p>98% 1% 1%</p>
+<h3>Flaws of characters a main focus?</h3><p>33% 30% 34%</p>
+</body></html>`;
+
+const WARNINGS = `<html><body>Graphic Violence, Death Moderate Rape Minor Racism View all</body></html>`;
+const COUNTS = `<html><body>Violence (1426) Death (1256) Rape (942) Racism (364)</body></html>`;
+
+test('reads moods, pace, character stats and content warnings', () => {
+  const insights = parseInsights(REVIEWS, WARNINGS, COUNTS);
+  assert.equal(insights.rating, 4.24);
+  assert.equal(insights.reviews, 90528);
+  assert.equal(insights.moods.dark, 85);
+  assert.deepEqual(insights.pace, { fast: 17, medium: 67, slow: 15 });
+  assert.deepEqual(insights.warnings.graphic[0], { name: 'Violence', count: 1426 });
+  assert.deepEqual(insights.warnings.minor[0], { name: 'Racism', count: 364 });
 });

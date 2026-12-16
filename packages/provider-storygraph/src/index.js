@@ -47,8 +47,13 @@ export function createStoryGraphProvider(options = {}) {
     },
     async book(id) {
       if (!/^[a-f0-9-]{36}$/i.test(String(id))) throw new Error('Invalid StoryGraph id');
-      const html = await get(`/books/${id}`);
-      return parseBookHtml(html);
+      const [html, reviews, warnings, counts] = await Promise.all([
+        get(`/books/${id}`),
+        get(`/books/${id}/community_reviews`).catch(() => ''),
+        get(`/books/${id}/content_warnings_section`).catch(() => ''),
+        get(`/books/${id}/content_warnings`).catch(() => ''),
+      ]);
+      return parseBookHtml(html, { reviews, warnings, counts });
     },
     async lookup(query) {
       const results = await this.search(query);
@@ -61,6 +66,10 @@ export function createStoryGraphProvider(options = {}) {
 
 export function toMetadataCandidate(book) {
   if (!book?.title) return null;
+  const moods = Object.entries(book.insights?.moods || {})
+    .filter(([, percent]) => percent >= 20)
+    .sort((left, right) => right[1] - left[1])
+    .map(([mood]) => mood);
   return {
     source: 'StoryGraph',
     sourceId: book.id,
@@ -69,8 +78,11 @@ export function toMetadataCandidate(book) {
     description: book.description || '',
     isbn: book.isbn || '',
     language: 'en',
-    tags: book.tags || [],
+    tags: [...new Set([...(book.tags || []), ...moods])],
     coverUrl: book.coverUrl || '',
+    storygraph: book.insights || null,
+    storygraphId: book.id || '',
+    storygraphUrl: book.url || '',
     publishedDate: '',
     publisher: '',
     rating: book.rating,

@@ -81,7 +81,7 @@ function pruneJobs(jobs, now = Date.now()) {
 }
 
 // Fields enrichLibraryItem() may fill in.
-const ENRICHED_FIELDS = ['authors', 'isbn', 'publisher', 'language', 'description', 'coverUrl', 'tags', 'series', 'seriesIndex'];
+const ENRICHED_FIELDS = ['authors', 'isbn', 'publisher', 'language', 'description', 'coverUrl', 'tags', 'series', 'seriesIndex', 'storygraph', 'storygraphId', 'storygraphUrl'];
 
 export function createApp(options = {}) {
   const DATA_DIR = options.dataDir ? path.resolve(options.dataDir) : defaultDataDir();
@@ -228,7 +228,7 @@ export function createApp(options = {}) {
   }
 
   function allowedPatch(body = {}) {
-    const allowed = ['type','title','subtitle','authors','rightToLeft','isbn','asin','publisher','language','description','coverUrl','series','seriesIndex','tags','collections','metadataSource','metadataMatch'];
+    const allowed = ['type','title','subtitle','authors','rightToLeft','isbn','asin','publisher','language','description','coverUrl','series','seriesIndex','tags','collections','storygraph','storygraphId','storygraphUrl','metadataSource','metadataMatch'];
     return Object.fromEntries(allowed.filter(key => key in body).map(key => [key, body[key]]));
   }
 
