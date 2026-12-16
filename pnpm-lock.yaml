@@ -137,6 +137,8 @@ importers:
         specifier: ^5.2.5
         version: 5.10.1
 
+  packages/provider-storygraph: {}
+
   packages/provider-usenet: {}
 
   packages/provider-wikidata:
@@ -177,6 +179,9 @@ importers:
       '@kindred/provider-publications':
         specifier: workspace:*
         version: link:../packages/provider-publications
+      '@kindred/provider-storygraph':
+        specifier: workspace:*
+        version: link:../packages/provider-storygraph
       '@kindred/provider-usenet':
         specifier: workspace:*
         version: link:../packages/provider-usenet

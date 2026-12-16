@@ -22,7 +22,8 @@
     "@kindred/provider-annas-archive": "workspace:*",
     "@kindred/provider-publications": "workspace:*",
     "@kindred/source-telegram": "workspace:*",
-    "@kindred/provider-usenet": "workspace:*"
+    "@kindred/provider-usenet": "workspace:*",
+    "@kindred/provider-storygraph": "workspace:*"
   },
   "version": "0.17.0"
 }

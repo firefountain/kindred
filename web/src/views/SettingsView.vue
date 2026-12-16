@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { KButton } from '@kindred/ui';
-import { checkSources, clearCache, forgetStoreKey, forgetUsenetKey, getSettings, getStoreStatus, getUsenetStatus, hideSuggestion, moveBooksFolder, saveSettings, saveStoreKey, saveUsenetKey } from '../api/settings.js';
+import { checkSources, clearCache, forgetStoreKey, forgetStoryGraphCookies, forgetUsenetKey, getSettings, getStoreStatus, getStoryGraphStatus, getUsenetStatus, hideSuggestion, moveBooksFolder, saveSettings, saveStoreKey, saveStoryGraphCookies, saveUsenetKey } from '../api/settings.js';
 import { formatBytes, plural } from '../library/books.js';
 import { saveTheme, savedTheme } from '../library/theme.js';
 
@@ -9,6 +9,7 @@ const THEMES = [['system', 'Same as this computer'], ['light', 'Light'], ['dark'
 const settings = ref(null);
 const store = ref(null);
 const usenet = ref(null);
+const storygraph = ref(null);
 const theme = ref(savedTheme());
 const keys = reactive({}); // typed, not yet saved, by source id ('store' for the Store)
 const answers = ref({}); // the last check, by source id
@@ -27,6 +28,7 @@ const load = () => run('load', async () => {
   // Asks Anna's Archive whether it is reachable, so it must not hold up the page.
   getStoreStatus().then(status => { store.value = status; }).catch(error => { store.value = { error: error.message }; });
   getUsenetStatus().then(status => { usenet.value = status; }).catch(error => { usenet.value = { error: error.message }; });
+  getStoryGraphStatus().then(status => { storygraph.value = status; }).catch(error => { storygraph.value = { error: error.message }; });
 });
 const toggle = (source, event) => run(source.id, async () => {
   const on = event.target.checked;
@@ -51,6 +53,9 @@ const setStoreKey = key => run('store', async () => {
 });
 const setUsenetKey = key => run('usenet', async () => {
   try { usenet.value = key ? await saveUsenetKey(key) : await forgetUsenetKey(); } finally { keys.usenet = ''; }
+});
+const setStoryGraphCookies = value => run('storygraph', async () => {
+  try { storygraph.value = value ? await saveStoryGraphCookies(value) : await forgetStoryGraphCookies(); } finally { keys.storygraph = ''; }
 });
 const forget = () => run('cache', async () => { settings.value = await clearCache(); });
 const unhide = book => run('hidden', async () => { settings.value = await hideSuggestion(book, false); });
@@ -122,6 +127,22 @@ onMounted(load);
             <KButton type="submit" :working="busy === 'store'" :disabled="!keys.store?.trim() || Boolean(busy)">{{ busy === 'store' ? 'Saving' : 'Save key' }}</KButton>
           </form>
           <p v-if="problem.about === 'store'" class="k-alarm" role="alert">{{ problem.text }}</p>
+        </div>
+      </section>
+
+      <section aria-labelledby="set-storygraph">
+        <header><h2 id="set-storygraph">StoryGraph</h2><p class="k-muted">StoryGraph metadata (description, genres, moods, cover, rating) joins book searches. It is behind Cloudflare, so paste the cookies from your signed-in browser.</p>
+          <p class="k-muted">DevTools → Application → Cookies → app.thestorygraph.com → copy <code>cf_clearance</code> and <code>_storygraph_session</code> as <code>name=value; name=value</code>.</p>
+        </header>
+        <div class="body">
+          <p v-if="!storygraph" class="k-muted">Reading the cookies.</p>
+          <p v-else-if="storygraph.error" class="k-alarm">{{ storygraph.error }}</p>
+          <div v-else-if="storygraph.configured" class="key"><span>Cookies saved</span><KButton variant="ghost" :disabled="Boolean(busy)" @click="setStoryGraphCookies('')">Forget cookies</KButton></div>
+          <form v-else class="key" @submit.prevent="setStoryGraphCookies((keys.storygraph || '').trim())">
+            <input v-model="keys.storygraph" type="text" autocomplete="off" class="k-input" aria-label="StoryGraph cookies" placeholder="cf_clearance=…; _storygraph_session=…">
+            <KButton type="submit" :working="busy === 'storygraph'" :disabled="!keys.storygraph?.trim() || Boolean(busy)">{{ busy === 'storygraph' ? 'Saving' : 'Save cookies' }}</KButton>
+          </form>
+          <p v-if="problem.about === 'storygraph'" class="k-alarm" role="alert">{{ problem.text }}</p>
         </div>
       </section>
 

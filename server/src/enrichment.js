@@ -4,6 +4,8 @@ import { cleanLookupTitle, createMetadataService, plainText, toIsbn13 } from '@k
 // hit keeps recently used entries at the end and the oldest at the front.
 const METADATA_CACHE_TTL_MS = 30 * 60_000;
 const METADATA_CACHE_MAX = 500;
+import { storyGraphCandidates } from './storygraph.js';
+
 const metadataCache = new Map();
 
 function cacheGet(key, now = Date.now()) {

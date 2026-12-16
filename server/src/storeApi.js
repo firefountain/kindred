@@ -6,6 +6,7 @@ import { createAnnasProvider } from '@kindred/provider-annas-archive';
 import { createPublicationsProvider } from '@kindred/provider-publications';
 import { readConfig, writeConfig, readSession, createTelegramClient, scanChannels, downloadPdf, normalizeChannel } from '@kindred/source-telegram';
 import { createUsenetProvider } from '@kindred/provider-usenet';
+import { readCookies, writeCookies, clearCookies } from './storygraph.js';
 import { createDiskCache } from './diskCache.js';
 import { createLocalStore } from './localStore.js';
 import { COMIC_EXTENSIONS } from './comicFile.js';
@@ -213,6 +214,20 @@ export function createStoreRouter(options = {}) {
     fs.writeFileSync(file, JSON.stringify({ key }, null, 2), { mode: 0o600 });
     try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
   }
+
+  router.get('/storygraph/status', (_req, res) => res.json({ configured: Boolean(readCookies()) }));
+
+  router.put('/storygraph/cookies', (req, res) => {
+    const cookies = String(req.body?.cookies || '').trim();
+    if (!cookies) return res.status(400).json({ error: 'Paste the cookie header value' });
+    writeCookies(cookies);
+    return res.json({ configured: true });
+  });
+
+  router.delete('/storygraph/cookies', (_req, res) => {
+    clearCookies();
+    return res.json({ configured: false });
+  });
 
   router.get('/usenet/status', (_req, res) => res.json({ configured: Boolean(deepbridKey()) }));
 

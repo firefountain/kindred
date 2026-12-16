@@ -17,6 +17,7 @@ export const DEFAULT_PROVIDER_PRIORITY = {
   calibreImport: 800,
   openLibrary: 700,
   googleBooks: 650,
+  storygraph: 600,
   appleBooks: 640,
   isbnDb: 620,
   libraryOfCongress: 600,

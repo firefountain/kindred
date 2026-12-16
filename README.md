@@ -193,3 +193,10 @@ fetches the NZB, and asks Deepbrid to assemble it. Only EPUB/PDF files are
 downloaded; passworded posts are rejected. Paste your Deepbrid API key once
 (stored `0600`), or set `DEEPBIRD_API_KEY`. For periodicals, the printed-edition
 and Telegram paths remain the better fit.
+
+## StoryGraph
+
+StoryGraph metadata (description, genres, moods, cover, rating) joins book
+searches. Cloudflare blocks bots, so paste your signed-in browser cookies in
+Settings → StoryGraph (`cf_clearance` and `_storygraph_session`). Kindred uses
+them server-side only and never needs your password.

@@ -14,6 +14,7 @@ import { createMetadataRouter } from './metadataApi.js';
 import { createStoreRouter, fetchImage } from './storeApi.js';
 import { createKindleConverter } from './kindleFormat.js';
 import { createLocalStore } from './localStore.js';
+import { configureStoryGraph } from './storygraph.js';
 import { createComicCatalogue } from './comicCatalogue.js';
 import { COMIC_EXTENSIONS } from './comicFile.js';
 import { expandBookUploads, ARCHIVE_EXTENSIONS } from './archiveIntake.js';
@@ -87,6 +88,7 @@ export function createApp(options = {}) {
   const kindle = { scanKindleMtp, syncCalibreMetadataToKindle, uploadBookToKindle, deleteBookFromKindle, ...(options.kindle || {}) };
   const enrichment = { enrichLibraryItem, searchMetadataForItem, ...(options.enrichment || {}) };
   const security = options.security || securityConfig(options.env || process.env);
+  configureStoryGraph(DATA_DIR);
   const app = express();
   app.use(...createSecurityMiddleware(security));
   app.use(express.json({ limit: '2mb' }));
