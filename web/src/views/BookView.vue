@@ -108,9 +108,9 @@ async function loadNext() {
 }
 // The page is rebuilt for each book, and better details make for better suggestions.
 watch(() => JSON.stringify([props.saved.title, props.saved.authors, props.saved.tags, props.saved.storygraph?.moods]), loadNext, { immediate: true });
-const moodEntries = computed(() => Object.entries(saved.value.storygraph?.moods || {}).sort((left, right) => right[1] - left[1]));
+const moodEntries = computed(() => Object.entries(props.saved.storygraph?.moods || {}).sort((left, right) => right[1] - left[1]));
 const scales = computed(() => {
-  const data = saved.value.storygraph || {};
+  const data = props.saved.storygraph || {};
   return [
     { title: 'Pace', values: data.pace && [data.pace.fast, data.pace.medium, data.pace.slow], labels: ['Fast', 'Medium', 'Slow'] },
     { title: 'Plot or character driven?', values: data.driven && [data.driven.plot, data.driven.mixed, data.driven.character], labels: ['Plot', 'A mix', 'Character'] },
@@ -121,7 +121,7 @@ const scales = computed(() => {
   ].filter(scale => scale.values);
 });
 const warningGroups = computed(() => ['graphic', 'moderate', 'minor']
-  .map(severity => ({ severity, items: saved.value.storygraph?.warnings?.[severity] || [] }))
+  .map(severity => ({ severity, items: props.saved.storygraph?.warnings?.[severity] || [] }))
   .filter(group => group.items.length));
 const nextSection = ref(null);
 function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoView(); }
