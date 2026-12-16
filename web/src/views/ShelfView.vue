@@ -2,6 +2,8 @@
 import { computed, ref } from 'vue';
 import { KBookCover, KButton, KEmptyState, KPairMark } from '@kindred/ui';
 import ReadingBar from '../components/ReadingBar.vue';
+import CoverBadges from '../components/CoverBadges.vue';
+import { matchesMood, moodsOf, paceOf } from '../library/storygraph.js';
 import { useReading } from '../composables/useReading.js';
 import { authorsLine, isMissingDetails, isOnKindle, plural } from '../library/books.js';
 
@@ -41,7 +43,20 @@ const kind = ref('book');
 const inKind = item => item.type === kind.value || (!item.type && kind.value === 'book');
 const countKind = id => props.items.filter(item => (item.type || 'book') === id).length;
 const kindLabel = computed(() => kinds.find(entry => entry.id === kind.value).label.toLowerCase());
-const shown = computed(() => props.items.filter(inKind).filter(filters.find(entry => entry.id === filter.value).test).filter(props.search));
+// Mood and pace come from StoryGraph; only those some book here has are offered.
+const moods = ref([]);
+const paces = ref([]);
+const withMood = item => matchesMood(item, moods.value, paces.value);
+const moodChoices = computed(() => {
+  const counts = {};
+  for (const item of props.items.filter(inKind)) for (const mood of moodsOf(item)) counts[mood] = (counts[mood] || 0) + 1;
+  return Object.entries(counts).sort((left, right) => right[1] - left[1]).map(([mood]) => mood);
+});
+const paceChoices = computed(() => ['fast', 'medium', 'slow'].filter(pace => props.items.filter(inKind).some(item => paceOf(item) === pace)));
+const lists = { moods, paces };
+// Takes the ref's name: refs passed from the template arrive already unwrapped.
+const flip = (name, value) => { const list = lists[name]; list.value = list.value.includes(value) ? list.value.filter(entry => entry !== value) : [...list.value, value]; };
+const shown = computed(() => props.items.filter(inKind).filter(filters.find(entry => entry.id === filter.value).test).filter(withMood).filter(props.search));
 const pickedBooks = computed(() => props.items.filter(item => props.picked.includes(item.id)));
 const sending = computed(() => Boolean(props.sendingId));
 // The drawn Kindle has room for twenty covers; the rest are counted.
@@ -80,12 +95,19 @@ function where(item) {
           <KButton :working="enriching" @click="emit('fill')">{{ enriching ? `Filling ${enrichmentJob.current} of ${enrichmentJob.total}` : 'Fill missing details' }}</KButton>
           <KButton variant="primary" :working="adding" @click="addInput.click()">{{ adding ? 'Adding' : 'Add books' }}</KButton>
         </div>
+        <div v-if="moodChoices.length" class="moods" role="group" aria-label="Filter by mood and pace, from StoryGraph">
+          <span class="k-muted">Mood</span>
+          <button v-for="mood in moodChoices" :key="mood" type="button" class="chip" :aria-pressed="moods.includes(mood)" @click="flip('moods', mood)">{{ mood }}</button>
+          <span class="k-muted gap">Pace</span>
+          <button v-for="pace in paceChoices" :key="pace" type="button" class="chip" :aria-pressed="paces.includes(pace)" @click="flip('paces', pace)">{{ pace }}</button>
+          <button v-if="moods.length || paces.length" type="button" class="clear" @click="moods = []; paces = []">Clear</button>
+        </div>
       </div>
 
       <KEmptyState v-if="!items.length" title="Your shelf is empty" description="Add EPUB books, CBZ or CBR comics, or a ZIP of them. You can also find books in the Store.">
         <template #actions><KButton variant="primary" @click="addInput.click()">Add books</KButton><KButton @click="emit('store')">Go to Store</KButton></template>
       </KEmptyState>
-      <KEmptyState v-else-if="!shown.length" :title="`No ${kindLabel} here`" :description="searching ? 'Nothing matches that search.' : (kind === 'periodical' ? 'Newspapers and magazines you add land here.' : kind === 'comic' ? 'Add CBZ or CBR files with Add books.' : 'Nothing in this category yet.')" />
+      <KEmptyState v-else-if="!shown.length" :title="`No ${kindLabel} here`" :description="moods.length || paces.length ? 'No book here has all of those moods. StoryGraph readers pick the moods.' : searching ? 'Nothing matches that search.' : (kind === 'periodical' ? 'Newspapers and magazines you add land here.' : kind === 'comic' ? 'Add CBZ or CBR files with Add books.' : 'Nothing in this category yet.')" />
       <ul v-else class="shelf">
         <li v-for="item in shown" :key="item.id" :class="{ picked: picked.includes(item.id) }">
           <button
@@ -93,7 +115,7 @@ function where(item) {
             :aria-pressed="isOnKindle(item) ? undefined : picked.includes(item.id)"
             :aria-label="isOnKindle(item) ? `Open ${item.title}` : `Pick ${item.title} to send`"
             @click="toggle(item)"
-          ><KBookCover :src="item.coverUrl" :title="item.title" :author="authorsLine(item)" /></button>
+          ><span class="cover-wrap"><KBookCover :src="item.coverUrl" :title="item.title" :author="authorsLine(item)" /><CoverBadges :item="item" /></span></button>
           <div class="caption">
             <button type="button" class="title-link k-book-title" @click="emit('open', item)"><span>{{ item.title }}</span></button>
             <p class="k-muted">{{ authorsLine(item) || 'No author yet' }}</p>
@@ -137,9 +159,15 @@ function where(item) {
 .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(164px, 50%), 1fr)); row-gap: 28px; margin: 24px -12px 0; }
 .shelf li { display: flex; flex-direction: column; min-width: 0; }
 .stand { display: flex; align-items: flex-end; height: 232px; padding: 0 12px; border: 0; border-bottom: 2px solid var(--k-ink); background: none; text-align: left; }
+.cover-wrap { position: relative; display: inline-flex; transition: transform .18s cubic-bezier(.2, .8, .2, 1); }
+.picked .cover-wrap { transform: translateY(-10px); }
+.moods { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; font-size: 13px; }
+.moods .gap { margin-left: 10px; }
+.chip { padding: 4px 11px; border: 1px solid var(--k-line); border-radius: 99px; background: none; font-size: 13px; text-transform: capitalize; }
+.chip[aria-pressed="true"] { border-color: var(--k-ink); background: var(--k-ink); color: var(--k-screen); }
+.clear { padding: 4px 6px; border: 0; background: none; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .stand .k-cover { max-width: 148px; max-height: 222px; transition: transform .18s cubic-bezier(.2, .8, .2, 1); }
 .stand:hover .k-cover { filter: brightness(1.07); }
-.picked .stand .k-cover { transform: translateY(-10px); }
 .caption { padding: 10px 12px 0; font-size: 13px; }
 .caption p { margin-top: 3px; }
 .title-link { padding: 0; border: 0; background: none; text-align: left; font-size: 15px; line-height: 1.35; }
@@ -156,5 +184,5 @@ function where(item) {
 .arriving { aspect-ratio: 2 / 3; border: 1.5px dashed var(--k-ink); border-radius: var(--k-radius-book); background: var(--k-mark); }
 .device-more { padding-top: 10px; font-size: 12px; }
 .dock-line { display: block; font-size: 17px; line-height: 1.3; }
-@media (prefers-reduced-motion: reduce) { .stand .k-cover { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .stand .k-cover, .cover-wrap { transition: none; } }
 </style>

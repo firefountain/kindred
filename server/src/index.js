@@ -14,7 +14,10 @@ import { createMetadataRouter } from './metadataApi.js';
 import { createStoreRouter, fetchImage } from './storeApi.js';
 import { createKindleConverter } from './kindleFormat.js';
 import { createLocalStore } from './localStore.js';
-import { configureStoryGraph } from './storygraph.js';
+import { configureStoryGraph, storyGraphProvider } from './storygraph.js';
+import { createStoryGraphShelf } from './storygraphShelf.js';
+import { createDiskCache } from './diskCache.js';
+import { createStoryGraphRouter } from './storygraphApi.js';
 import { createComicCatalogue } from './comicCatalogue.js';
 import { COMIC_EXTENSIONS } from './comicFile.js';
 import { expandBookUploads, ARCHIVE_EXTENSIONS } from './archiveIntake.js';
@@ -122,9 +125,23 @@ export function createApp(options = {}) {
   const ownedBooks = () => [...Object.values(store.read().libraries).flatMap(library => library.items || []), ...settings.hidden()];
   const canRecommend = () => settings.sources().find(source => source.id === 'openLibrary').enabled;
   const reading = createReading(DATA_DIR);
+  // StoryGraph runs in the background: soon after a change, and every half hour.
+  const storygraph = options.storygraph || createStoryGraphShelf({ store, reading, provider: storyGraphProvider, owned: ownedBooks, log: message => console.warn(message) });
+  let storyGraphTimer = null;
+  let storyGraphOn = false;
+  const storyGraphSoon = (delay = 60_000) => {
+    if (!storyGraphOn) return;
+    clearTimeout(storyGraphTimer);
+    storyGraphTimer = setTimeout(() => {
+      storygraph.fill().then(() => storygraph.sync()).catch(error => console.warn(`StoryGraph: ${error.message}`))
+        .finally(() => { storyGraphTimer = setTimeout(() => storyGraphSoon(0), 30 * 60_000); storyGraphTimer.unref?.(); });
+    }, delay);
+    storyGraphTimer.unref?.();
+  };
+  const startStoryGraph = () => { storyGraphOn = true; storyGraphSoon(15_000); };
   function saveScan(result) {
     const library = store.saveScan(result);
-    try { reading.addScan(result.reading, library); }
+    try { reading.addScan(result.reading, library); storyGraphSoon(); }
     catch (error) { console.warn(`Reading progress was not saved: ${error.message}`); }
     return describeFromShelf(library);
   }
@@ -771,6 +788,7 @@ export function createApp(options = {}) {
       }
     }
     if (errors.length && !added.length) return res.status(422).json({ error: `None of the books could be added: ${errors[0].error}`, errors });
+    if (added.length) storyGraphSoon(5000);
     return res.status(201).json({ added, errors, library: libraryPayload(store.get(library.id), false) });
   }));
 
@@ -874,9 +892,10 @@ export function createApp(options = {}) {
   app.use('/api/v2/metadata', createMetadataRouter({ store, service: settings.metadata }));
   app.use('/api/v1/settings', createSettingsRouter(settings, { local }));
   app.get('/api/v1/covers', createCoverHandler(settings.caches.covers));
-  app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, comics, searches: settings.caches.searches, lock: withMtpLock, upload: kindle.uploadBookToKindle, toKindle }));
+  app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, comics, searches: settings.caches.searches, lock: withMtpLock, upload: kindle.uploadBookToKindle, toKindle, onStoryGraph: () => storyGraphSoon(2000), onShelfChange: () => storyGraphSoon() }));
+  app.use('/api/v1/storygraph', createStoryGraphRouter({ shelf: storygraph, store, cache: createDiskCache(path.join(DATA_DIR, 'cache', 'storygraph-browse'), { maxBytes: 5 * 1024 * 1024 }) }));
 
-  return { app, store, jobs, dataDir: DATA_DIR, security, withMtpLock };
+  return { app, store, jobs, dataDir: DATA_DIR, security, withMtpLock, startStoryGraph };
 }
 
 function isMainModule() {
@@ -889,7 +908,8 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
-  const { app, store, security } = createApp();
+  const { app, store, security, startStoryGraph } = createApp();
+  startStoryGraph();
   const server = app.listen(PORT, security.host, () => {
     const state = store.read();
     const shownHost = security.host.includes(':') ? `[${security.host}]` : security.host;

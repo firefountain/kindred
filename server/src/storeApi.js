@@ -6,7 +6,7 @@ import { createAnnasProvider } from '@kindred/provider-annas-archive';
 import { createPublicationsProvider } from '@kindred/provider-publications';
 import { readConfig, writeConfig, readSession, createTelegramClient, scanChannels, downloadPdf, normalizeChannel } from '@kindred/source-telegram';
 import { createUsenetProvider } from '@kindred/provider-usenet';
-import { readCookies, writeCookies, clearCookies, storyGraphSearch, storyGraphSimilar } from './storygraph.js';
+import { writeCookies, clearCookies, storyGraphSearch, storyGraphStatus, importStoryGraphFromBrowser, openStoryGraphSignIn } from './storygraph.js';
 import { createDiskCache } from './diskCache.js';
 import { createLocalStore } from './localStore.js';
 import { COMIC_EXTENSIONS } from './comicFile.js';
@@ -58,6 +58,8 @@ export function createStoreRouter(options = {}) {
   const toKindle = options.toKindle || createKindleConverter(dataDir, { fetchImage });
   const comics = options.comics || { fill: async (_query, results) => results };
   const jobs = new Map();
+  const onStoryGraph = options.onStoryGraph || (() => {});
+  const onShelfChange = options.onShelfChange || (() => {});
   const searches = options.searches || createDiskCache(path.join(dataDir, 'cache', 'searches'));
   let provider = null;
   let providerKey = null;
@@ -180,6 +182,7 @@ export function createStoreRouter(options = {}) {
           searchResult: cached,
         });
         job.status = 'done';
+        onShelfChange();
         job.itemId = result.item.id;
         job.duplicate = result.duplicate;
         job.title = result.item.title || job.title;
@@ -215,13 +218,16 @@ export function createStoreRouter(options = {}) {
     try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
   }
 
-  router.get('/storygraph/status', (_req, res) => res.json({ configured: Boolean(readCookies()) }));
+  router.get('/storygraph/status', async (req, res) => {
+    res.json(await storyGraphStatus({ check: req.query.check === '1' }));
+  });
 
   router.put('/storygraph/cookies', (req, res) => {
     const cookies = String(req.body?.cookies || '').trim();
     if (!cookies) return res.status(400).json({ error: 'Paste the cookie header value' });
     writeCookies(cookies);
-    return res.json({ configured: true });
+    onStoryGraph();
+    return res.json({ configured: true, via: 'paste' });
   });
 
   router.delete('/storygraph/cookies', (_req, res) => {
@@ -229,16 +235,23 @@ export function createStoreRouter(options = {}) {
     return res.json({ configured: false });
   });
 
+  // The reader signs in in their own browser; Kindred then reads that browser's cookies.
+  router.post('/storygraph/open-sign-in', async (_req, res) => {
+    try { return res.json(await openStoryGraphSignIn()); }
+    catch (error) { return res.status(500).json({ error: `Could not open a browser: ${error.message}` }); }
+  });
+  router.post('/storygraph/import', async (_req, res) => {
+    try {
+      const result = await importStoryGraphFromBrowser();
+      if (result.saved) onStoryGraph();
+      return res.json({ ...result, ...(result.saved ? await storyGraphStatus({ check: true }) : {}) });
+    } catch (error) { return res.status(500).json({ error: error.message }); }
+  });
+
   router.get('/storygraph/search', async (req, res) => {
     const q = String(req.query.q || '').trim();
     if (!q) return res.status(400).json({ error: 'q is required' });
     return res.json({ results: await storyGraphSearch(q) });
-  });
-
-  router.get('/storygraph/similar', async (req, res) => {
-    const moods = String(req.query.moods || '').split(',').map(value => value.trim()).filter(Boolean);
-    const books = await storyGraphSimilar(moods);
-    return res.json({ books: books.map(book => ({ id: `sg:${book.id}`, title: book.title, authors: book.authors, coverUrl: book.coverUrl, storygraphId: book.id, rating: book.rating })) });
   });
 
   router.get('/usenet/status', (_req, res) => res.json({ configured: Boolean(deepbridKey()) }));
@@ -295,6 +308,7 @@ export function createStoreRouter(options = {}) {
           tags: ['usenet'],
         });
         job.status = 'done';
+        onShelfChange();
         job.itemId = result.item.id;
         job.duplicate = result.duplicate;
       } catch (error) {

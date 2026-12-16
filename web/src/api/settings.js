@@ -9,7 +9,9 @@ export const forgetStoreKey = () => apiRequest('/api/v1/store/key', { method: 'D
 export const getUsenetStatus = () => apiRequest('/api/v1/store/usenet/status');
 export const saveUsenetKey = key => apiRequest('/api/v1/store/usenet/key', { method: 'PUT', body: { key } });
 export const forgetUsenetKey = () => apiRequest('/api/v1/store/usenet/key', { method: 'DELETE' });
-export const getStoryGraphStatus = () => apiRequest('/api/v1/store/storygraph/status');
+export const getStoryGraphStatus = ({ check = false } = {}) => apiRequest(`/api/v1/store/storygraph/status${check ? '?check=1' : ''}`);
+export const openStoryGraphSignIn = () => apiRequest('/api/v1/store/storygraph/open-sign-in', { method: 'POST' });
+export const importStoryGraphCookies = () => apiRequest('/api/v1/store/storygraph/import', { method: 'POST' });
 export const saveStoryGraphCookies = cookies => apiRequest('/api/v1/store/storygraph/cookies', { method: 'PUT', body: { cookies } });
 export const forgetStoryGraphCookies = () => apiRequest('/api/v1/store/storygraph/cookies', { method: 'DELETE' });
 export const moveBooksFolder = path => apiRequest('/api/v1/settings/books-folder', { method: 'POST', body: { path } });

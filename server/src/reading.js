@@ -51,12 +51,12 @@ export function createReading(dataDir, { now = Date.now } = {}) {
   }
 
   /** Set by hand, for paper, phones, and books the Kindle keeps no time for. */
-  function setPercent(item, library, percent) {
+  function setPercent(item, library, percent, by = 'you') {
     const data = load();
     const id = recordId(item, library);
     const book = data.books[id] ||= { firstSeen: now(), days: [], marks: [], history: [] };
     Object.assign(book, about(item));
-    book.history.push({ at: now(), by: 'you', percent });
+    book.history.push({ at: now(), by, percent });
     save(data);
   }
 

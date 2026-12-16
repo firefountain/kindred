@@ -3,6 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { KBookCover, KButton, KEmptyState } from '@kindred/ui';
 import { authorsLine, ago, formatBytes, plural } from '../library/books.js';
+import { discoverOnStoryGraph, getStoryGraphMoods, getStoryGraphShelfStatus, peekStoryGraph, wantOnStoryGraph } from '../api/storygraph.js';
 
 const props = defineProps({ shelfItems: { type: Array, required: true }, find: { type: String, default: '' } });
 // `arrived` fires once a download has landed, so the shelf can be reloaded.
@@ -36,6 +37,73 @@ const usenetJobs = ref([]);
 const usenetBusy = ref(false);
 const building = ref('');
 let poller = null;
+
+// StoryGraph: what the searched book is like, and finding books by mood.
+const mode = ref('search');
+const peek = ref(null);
+const sgReady = ref(false);
+const sgChoices = ref({ moods: [], paces: [], genres: [] });
+const wantMoods = ref([]);
+const wantPaces = ref([]);
+const wantGenre = ref('');
+const moodResults = ref([]);
+const moodBusy = ref(false);
+const moodProblem = ref('');
+const toRead = ref([]);
+const wanted = ref({});
+const lists = { wantMoods, wantPaces };
+// Takes the ref's name: refs passed from the template arrive already unwrapped.
+const flip = (name, value) => { const list = lists[name]; list.value = list.value.includes(value) ? list.value.filter(entry => entry !== value) : [...list.value, value]; };
+async function loadStoryGraph() {
+  try {
+    const status = await getStoryGraphShelfStatus();
+    sgReady.value = status.configured;
+    toRead.value = status.sync?.lists?.['to-read'] || [];
+    if (status.configured) sgChoices.value = await getStoryGraphMoods();
+  } catch { sgReady.value = false; }
+}
+// One page at a time: StoryGraph's pages are large and slow.
+const moodPage = ref(1);
+const moreBusy = ref(false);
+const moodEnd = ref(false);
+async function findByMood(more = false) {
+  if (moodBusy.value || moreBusy.value || (!wantMoods.value.length && !wantPaces.value.length && !wantGenre.value)) return;
+  const busy = more ? moreBusy : moodBusy;
+  busy.value = true;
+  moodProblem.value = '';
+  const page = more ? moodPage.value + 1 : 1;
+  try {
+    const { books } = await discoverOnStoryGraph({ moods: wantMoods.value, paces: wantPaces.value, genres: wantGenre.value ? [wantGenre.value] : [], page });
+    const seen = new Set(more ? moodResults.value.map(book => book.id) : []);
+    const fresh = books.filter(book => !seen.has(book.id));
+    moodResults.value = more ? [...moodResults.value, ...fresh] : fresh;
+    moodPage.value = page;
+    moodEnd.value = !books.length;
+    if (!moodResults.value.length) moodProblem.value = 'StoryGraph has nothing with all of those. Try fewer moods.';
+  } catch (error) { moodProblem.value = error.message; if (!more) moodResults.value = []; }
+  finally { busy.value = false; }
+}
+function findCopies(book) {
+  mode.value = 'search';
+  query.value = `${book.title} ${book.authors?.[0] || ''}`.trim();
+  search();
+}
+async function want(book) {
+  wanted.value = { ...wanted.value, [book.id]: 'adding' };
+  try { await wantOnStoryGraph(book.id); wanted.value = { ...wanted.value, [book.id]: 'done' }; }
+  catch (error) { wanted.value = { ...wanted.value, [book.id]: '' }; moodProblem.value = error.message; }
+}
+// A result with no cover borrows StoryGraph's when it is plainly the same book.
+const simpleTitle = value => String(value || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+function coverFor(result) {
+  if (result.coverUrl || !peek.value?.coverUrl) return result.coverUrl;
+  return simpleTitle(result.title).startsWith(simpleTitle(peek.value.title)) ? peek.value.coverUrl : result.coverUrl;
+}
+async function loadPeek(q) {
+  peek.value = null;
+  if (!sgReady.value || kind.value === 'comics') return;
+  try { const { book } = await peekStoryGraph(q); if (query.value.trim() === q) peek.value = book; } catch { /* no card */ }
+}
 
 const configured = computed(() => Boolean(status.value.keyConfigured));
 const shelfMd5s = computed(() => new Set(props.shelfItems.map(item => item.md5).filter(Boolean)));
@@ -144,6 +212,7 @@ async function search(fresh = false) {
   if (!q || searching.value) return;
   searching.value = true;
   message.value = '';
+  loadPeek(q);
   try {
     const payload = await call(`/search?q=${encodeURIComponent(q)}&kind=${kind.value}${fresh ? '&fresh=1' : ''}`);
     results.value = payload.results || [];
@@ -193,7 +262,7 @@ async function pollDownloads() {
 function startPolling() { if (!poller) poller = setInterval(pollDownloads, 1200); pollDownloads(); }
 function stopPolling() { clearInterval(poller); poller = null; }
 
-onMounted(() => { if (query.value) search(); loadStatus(); loadPublications(); loadTelegram(); startPolling(); });
+onMounted(() => { loadStoryGraph().then(() => { if (query.value) loadPeek(query.value.trim()); }); if (query.value) search(); loadStatus(); loadPublications(); loadTelegram(); startPolling(); });
 onBeforeUnmount(stopPolling);
 </script>
 
@@ -201,6 +270,51 @@ onBeforeUnmount(stopPolling);
   <div class="split">
     <main class="page">
       <h1>Store</h1>
+      <div v-if="sgReady" class="modes" role="tablist" aria-label="How to find books">
+        <button type="button" role="tab" class="mode" :aria-selected="mode === 'search'" @click="mode = 'search'">Search</button>
+        <button type="button" role="tab" class="mode" :aria-selected="mode === 'mood'" @click="mode = 'mood'">By mood</button>
+      </div>
+
+      <section v-if="mode === 'mood'" class="by-mood" aria-label="Find books by mood, from StoryGraph">
+        <p class="k-muted">Pick how you want the book to feel. StoryGraph finds books its readers describe that way; then find a copy here.</p>
+        <div class="choice"><span class="label">Mood</span><button v-for="mood in sgChoices.moods" :key="mood" type="button" class="chip" :aria-pressed="wantMoods.includes(mood)" @click="flip('wantMoods', mood)">{{ mood }}</button></div>
+        <div class="choice"><span class="label">Pace</span><button v-for="pace in sgChoices.paces" :key="pace" type="button" class="chip" :aria-pressed="wantPaces.includes(pace)" @click="flip('wantPaces', pace)">{{ pace }}</button></div>
+        <div class="choice">
+          <label class="label" for="mood-genre">Genre</label>
+          <select id="mood-genre" v-model="wantGenre" class="k-input genre"><option value="">Any</option><option v-for="genre in sgChoices.genres" :key="genre" :value="genre">{{ genre }}</option></select>
+          <KButton variant="primary" :working="moodBusy" :disabled="!wantMoods.length && !wantPaces.length && !wantGenre" @click="findByMood()">{{ moodBusy ? 'Looking. StoryGraph is slow, about ten seconds' : 'Find books' }}</KButton>
+        </div>
+        <p v-if="moodProblem" class="k-alarm" role="alert">{{ moodProblem }}</p>
+        <ul v-if="moodResults.length" class="results">
+          <li v-for="book in moodResults" :key="book.id">
+            <span class="thumb"><KBookCover :src="book.coverUrl" thumb /></span>
+            <div class="what">
+              <h2><a class="k-book-title" :href="book.url" target="_blank" rel="noopener">{{ book.title }}</a></h2>
+              <p>{{ authorsLine(book) }}</p>
+              <p class="sg-chips"><span v-for="mood in book.moods" :key="mood">{{ mood }}</span><span v-if="book.pace" class="pace">{{ book.pace }}-paced</span><span v-for="tag in book.tags.filter(tag => !/^(non-?)?fiction$/i.test(tag)).slice(0, 3)" :key="tag" class="tag">{{ tag }}</span></p>
+              <p class="k-data k-muted">{{ [book.year, book.pages && `${book.pages} pages`].filter(Boolean).join(' · ') }}</p>
+            </div>
+            <div class="add stack">
+              <p v-if="book.owned" class="k-muted">On your shelf</p>
+              <KButton v-else @click="findCopies(book)">Find copies</KButton>
+              <KButton variant="ghost" :working="wanted[book.id] === 'adding'" :disabled="Boolean(wanted[book.id])" @click="want(book)">{{ wanted[book.id] === 'done' ? 'On your To-Read' : 'Want to read' }}</KButton>
+            </div>
+          </li>
+        </ul>
+        <KButton v-if="moodResults.length && !moodEnd" class="more" variant="ghost" :working="moreBusy" @click="findByMood(true)">{{ moreBusy ? 'Looking' : 'More books' }}</KButton>
+        <template v-if="toRead.length && !moodResults.length">
+          <h2 class="pile-title">Your To-Read pile on StoryGraph</h2>
+          <ul class="results">
+            <li v-for="book in toRead" :key="book.id">
+              <span class="thumb"><KBookCover :src="book.coverUrl" thumb /></span>
+              <div class="what"><h2><a class="k-book-title" :href="`https://app.thestorygraph.com/books/${book.id}`" target="_blank" rel="noopener">{{ book.title }}</a></h2><p>{{ authorsLine(book) }}</p></div>
+              <KButton class="add" @click="findCopies(book)">Find copies</KButton>
+            </li>
+          </ul>
+        </template>
+      </section>
+
+      <template v-else>
       <form class="search" @submit.prevent="search()">
         <label class="searchbox"><Search :size="20" aria-hidden="true" /><input v-model="query" type="search" aria-label="Search the store" placeholder="Title, author or ISBN"></label>
         <KButton type="submit" variant="primary" :working="searching">{{ searching ? 'Searching' : 'Search' }}</KButton>
@@ -215,9 +329,20 @@ onBeforeUnmount(stopPolling);
       </div>
       <p v-if="message" class="k-alarm" role="alert">{{ message }}</p>
 
+      <aside v-if="peek" class="peek" aria-label="This book on StoryGraph">
+        <span class="thumb"><KBookCover :src="peek.coverUrl" thumb /></span>
+        <div>
+          <p class="k-muted small">On StoryGraph</p>
+          <p class="k-book-title">{{ peek.title }}<span v-if="peek.series" class="k-muted"> · {{ peek.series }}{{ peek.seriesIndex ? ` #${peek.seriesIndex}` : '' }}</span></p>
+          <p class="small">{{ authorsLine(peek) }}<span v-if="peek.rating"> · {{ peek.rating.toFixed(2) }} stars<span v-if="peek.reviews" class="k-muted"> from {{ peek.reviews.toLocaleString() }}</span></span><span v-if="peek.pages"> · {{ peek.pages }} pages</span></p>
+          <p class="sg-chips"><span v-for="entry in peek.moods" :key="entry.mood">{{ entry.mood }} {{ entry.percent }}%</span><span v-if="peek.pace" class="pace">{{ peek.pace }}-paced</span><span v-for="tag in peek.tags.slice(0, 3)" :key="tag" class="tag">{{ tag }}</span></p>
+          <p v-if="peek.warnings.length" class="k-muted small">Graphic: {{ peek.warnings.join(', ') }}</p>
+          <a :href="peek.url" target="_blank" rel="noopener" class="small">Open on StoryGraph</a>
+        </div>
+      </aside>
       <ul v-if="results.length" class="results">
         <li v-for="result in results" :key="result.md5">
-          <span class="thumb"><KBookCover :src="result.coverUrl" thumb /></span>
+          <span class="thumb"><KBookCover :src="coverFor(result)" thumb /></span>
           <div class="what">
             <h2><a class="k-book-title" :href="result.sourceUrl" target="_blank" rel="noopener">{{ result.title }}</a></h2>
             <p>{{ authorsLine(result) }}</p>
@@ -228,6 +353,7 @@ onBeforeUnmount(stopPolling);
         </li>
       </ul>
       <KEmptyState v-else-if="source && !searching" :title="found === 'all' ? 'Nothing found' : `No ${found} found`" :description="found === 'comics' ? 'Try fewer words, or just the series name.' : 'Try fewer words, or the ISBN.'" />
+      </template>
     </main>
 
     <aside class="dock" aria-labelledby="arriving-title">
@@ -244,6 +370,26 @@ onBeforeUnmount(stopPolling);
 </template>
 
 <style scoped>
+.modes { display: inline-flex; gap: 4px; margin-top: 14px; padding: 3px; border: 1px solid var(--k-line); border-radius: 999px; }
+.mode { border: 0; background: none; border-radius: 999px; padding: 6px 14px; font-size: 14px; font-weight: 600; }
+.mode[aria-selected="true"] { background: var(--k-ink); color: var(--k-screen); }
+.by-mood { display: grid; gap: 14px; margin-top: 16px; }
+.choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.choice .label { width: 56px; font-size: 13px; font-weight: 600; }
+.chip { padding: 5px 12px; border: 1px solid var(--k-line); border-radius: 99px; background: none; font-size: 13px; text-transform: capitalize; }
+.chip[aria-pressed="true"] { border-color: var(--k-ink); background: var(--k-ink); color: var(--k-screen); }
+.genre { width: auto; min-width: 180px; text-transform: capitalize; }
+.choice .k-button { margin-left: auto; }
+.sg-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.sg-chips span { padding: 1px 8px; border-radius: 99px; background: var(--k-line); font-size: 12px; text-transform: capitalize; }
+.sg-chips .pace { background: none; border: 1px solid var(--k-line); }
+.sg-chips .tag { background: none; color: var(--k-mid); padding-left: 2px; }
+.stack { display: grid; gap: 6px; }
+.more { justify-self: start; }
+.pile-title { margin-top: 18px; font-size: 18px; }
+.peek { display: flex; gap: 16px; margin: 4px 0 14px; padding: 14px; border: 1px solid var(--k-line); border-radius: 12px; }
+.peek > div { display: grid; gap: 3px; min-width: 0; }
+.small { font-size: 13px; }
 .search { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 .search .searchbox { flex: 1 1 300px; min-height: 56px; border-color: var(--k-ink); font-size: 18px; }
 .search .k-button { min-height: 56px; padding: 0 26px; }

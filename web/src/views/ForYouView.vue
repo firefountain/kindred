@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { KButton, KEmptyState } from '@kindred/ui';
 import SuggestionGrid from '../components/SuggestionGrid.vue';
 import { getSuggestions } from '../api/library.js';
+import { getStoryGraphForYou } from '../api/storygraph.js';
 import { plural } from '../library/books.js';
 
 const emit = defineEmits(['store', 'settings']);
@@ -32,7 +33,23 @@ async function load(start) {
     if (found.value.running && !gone) timer = setTimeout(load, 2500, false);
   } catch (error) { problem.value = error.message; }
 }
-onMounted(() => load(true));
+// Books whose moods match the ones in the books you finish, from StoryGraph.
+const moodPicks = ref({ loading: true, books: [], taste: null, configured: true, error: '' });
+async function loadMoods() {
+  try { moodPicks.value = { loading: false, error: '', ...await getStoryGraphForYou() }; }
+  catch (error) { moodPicks.value = { loading: false, books: [], taste: null, configured: true, error: error.message }; }
+}
+const tasteLine = computed(() => {
+  const taste = moodPicks.value.taste;
+  if (!taste?.moods?.length) return '';
+  const pace = taste.paces?.[0]?.[0];
+  const moods = taste.moods.slice(0, 4).map(([mood]) => mood).join(', ');
+  const from = taste.finished
+    ? `From ${plural(taste.finished, 'book')} you finished${taste.books > taste.finished ? ` and ${taste.books - taste.finished} you are reading` : ''}.`
+    : `From ${plural(taste.books, 'book')} you are reading; finished books will count for more.`;
+  return `${moods[0].toUpperCase()}${moods.slice(1)}${pace ? `, mostly ${pace}-paced` : ''}. ${from}`;
+});
+onMounted(() => { load(true); loadMoods(); });
 onBeforeUnmount(() => { gone = true; clearTimeout(timer); });
 </script>
 
@@ -43,6 +60,12 @@ onBeforeUnmount(() => { gone = true; clearTimeout(timer); });
     <template v-else>
       <p class="k-muted status" role="status">{{ status }}</p>
       <p v-if="problem" class="k-alarm" role="alert">{{ problem }} <KButton variant="ghost" @click="load(true)">Try again</KButton></p>
+      <section v-if="moodPicks.configured && (moodPicks.loading || moodPicks.books.length || moodPicks.error)" class="moods" aria-labelledby="moods-title">
+        <h2 id="moods-title">{{ moodPicks.taste?.finished ? 'Moods you finish' : 'Moods you are reading' }}</h2>
+        <p class="k-muted lead" role="status">{{ moodPicks.loading ? 'Reading the moods of your books on StoryGraph. The first time takes a little while.' : tasteLine }}</p>
+        <p v-if="moodPicks.error" class="k-alarm" role="alert">{{ moodPicks.error }} <KButton variant="ghost" @click="loadMoods">Try again</KButton></p>
+        <SuggestionGrid v-if="moodPicks.books.length" :books="moodPicks.books" byline @store="query => emit('store', query)" />
+      </section>
       <section v-for="group in groups" :key="group.title">
         <h2>{{ group.title }}</h2>
         <SuggestionGrid :books="group.books" byline @store="query => emit('store', query)" />
@@ -56,4 +79,6 @@ onBeforeUnmount(() => { gone = true; clearTimeout(timer); });
 .status { margin-top: 8px; }
 section { margin-top: 32px; padding-top: 20px; border-top: 2px solid var(--k-ink); }
 h2 { margin-bottom: 18px; font-size: 22px; }
+.moods h2 { margin-bottom: 6px; }
+.moods .lead { margin-bottom: 18px; }
 </style>

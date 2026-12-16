@@ -37,13 +37,12 @@ function textOf(html = '') {
 }
 
 function percentTriplet(block) {
-  const values = [];
-  for (const match of block.matchAll(/(\d{1,3})%/g)) {
-    const value = Number(match[1]);
-    if (values.at(-1) !== value) values.push(value);
-    if (values.length === 3) break;
-  }
-  return values.length === 3 ? values : null;
+  // Each bar carries "71%" plus a screen-reader line "71% of readers chose fast",
+  // so the plain numbers come in pairs. Prefer the sentences.
+  const spoken = [...block.matchAll(/(\d{1,3})% of readers chose/gi)].map(match => Number(match[1]));
+  if (spoken.length >= 3) return spoken.slice(0, 3);
+  const values = [...block.matchAll(/(\d{1,3})%/g)].map(match => Number(match[1]));
+  return values.length >= 3 ? values.slice(0, 3) : null;
 }
 
 function section(text, start, ends) {
@@ -58,15 +57,7 @@ function section(text, start, ends) {
   return rest.slice(0, end);
 }
 
-function severitySlices(text = '') {
-  return {
-    graphic: text.split(/\bModerate\b/i)[0] || '',
-    moderate: text.split(/\bModerate\b/i)[1]?.split(/\bMinor\b/i)[0] || '',
-    minor: text.split(/\bMinor\b/i)[1]?.split(/View all/i)[0] || '',
-  };
-}
-
-export function parseInsights(reviewsHtml = '', warningsHtml = '', countsHtml = '') {
+export function parseInsights(reviewsHtml = '', warningsHtml = '') {
   const text = textOf(reviewsHtml);
   const rating = Number((reviewsHtml.match(/Book rating:\s*([\d.]+)/) || [])[1])
     || Number((text.match(/(\d\.\d{1,2})\s+based on/i) || [])[1])
@@ -86,20 +77,7 @@ export function parseInsights(reviewsHtml = '', warningsHtml = '', countsHtml = 
   const diverse = percentTriplet(section(text, /Diverse cast/i, [/Flaws of characters/i]));
   const flaws = percentTriplet(section(text, /Flaws of characters/i, [/Content warnings/i]));
 
-  // Names come from the summary frame; counts from the full warnings page.
-  const counts = new Map();
-  const countText = textOf(countsHtml);
-  for (const match of countText.matchAll(/([A-Z][^\n(]{2,40}?)\s*\((\d+)\)/g)) counts.set(match[1].trim(), Number(match[2]));
-  const summary = severitySlices(textOf(warningsHtml));
-  const warnings = { graphic: [], moderate: [], minor: [] };
-  for (const severity of Object.keys(warnings)) {
-    for (const entry of summary[severity].split(/[,\n]/).map(value => value.trim()).filter(Boolean)) {
-      if (/^(graphic|moderate|minor)$/i.test(entry) || /submitted by|view summary|expand|collapse|filter menu|show all|view all|content warnings/i.test(entry)) continue;
-      const name = entry.replace(new RegExp(`^${severity}\\s+`, 'i'), '').trim();
-      if (!name) continue;
-      warnings[severity].push({ name, count: counts.get(name) || null });
-    }
-  }
+  const warnings = parseWarnings(warningsHtml);
 
   return {
     rating,
@@ -115,33 +93,130 @@ export function parseInsights(reviewsHtml = '', warningsHtml = '', countsHtml = 
   };
 }
 
+/**
+ * The full content warnings page lists every warning under its severity with a
+ * count, e.g. "Violence (5)". The same name can appear under more than one
+ * severity, so counts are read per severity, never by name alone.
+ */
+export function parseWarnings(html = '') {
+  const warnings = { graphic: [], moderate: [], minor: [] };
+  const body = String(html);
+  const from = body.search(/User-submitted/i);
+  const pattern = /<p[^>]*>\s*(Graphic|Moderate|Minor)\s*<\/p>|<a[^>]+\/content_warning\/\d+["'][^>]*>([\s\S]{1,80}?)<\/a>/gi;
+  let severity = null;
+  for (const match of body.slice(from < 0 ? 0 : from).matchAll(pattern)) {
+    if (match[1]) { severity = match[1].toLowerCase(); continue; }
+    if (!severity) continue;
+    const label = stripTags(match[2]);
+    const named = label.match(/^(.+?)\s*\((\d+)\)$/);
+    const name = (named ? named[1] : label).trim();
+    if (name && !warnings[severity].some(entry => entry.name === name)) {
+      warnings[severity].push({ name, count: named ? Number(named[2]) : null });
+    }
+  }
+  return warnings;
+}
+
+const LANGUAGES = { english: 'en', spanish: 'es', french: 'fr', german: 'de', italian: 'it', portuguese: 'pt', dutch: 'nl', swedish: 'sv', danish: 'da', norwegian: 'no', finnish: 'fi', polish: 'pl', russian: 'ru', japanese: 'ja', chinese: 'zh', korean: 'ko' };
+
+/** Edition details shown as "Label: value" lines. */
+function detail(html, label) {
+  const match = String(html).match(new RegExp(`<span[^>]*>\\s*${label}:\\s*</span>([^<]*)<`, 'i'));
+  return match ? decode(match[1]).trim() : '';
+}
+
+/** The tag chips under the title: teal ones are genres, pink ones moods and pace. */
+function chips(html, colour) {
+  const match = String(html).match(/book-(?:page|pane)-tag-section[\s\S]*?(?=<div class="inline dark:hidden"|<\/div>)/i);
+  if (!match) return [];
+  const pattern = new RegExp(`<span[^>]*text-${colour}-[^>]*>([^<]{1,60})</span>`, 'gi');
+  return [...new Set([...match[0].matchAll(pattern)].map(chip => decode(chip[1]).trim()).filter(Boolean))];
+}
+
+/** The page shows a cut description; the whole one sits in the "Show more" handler. */
+function fullDescription(html) {
+  const match = String(html).match(/\.html\('(<h4[^>]*>Description<\\?\/h4>[\s\S]*?)'\)/i);
+  if (!match) return '';
+  const raw = match[1].replace(/\\'/g, "'").replace(/<\\\//g, '</').replace(/<h4[\s\S]*?<\/h4>/i, '');
+  return decode(raw.replace(/<\/(?:div|p)>|<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''))
+    .split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n\n');
+}
+
+const titleCase = value => value.replace(/(^|[\s/-])(\p{L})/gu, (_, gap, letter) => gap + letter.toUpperCase());
+
 export function parseBookHtml(html, extra = {}) {
   const ld = jsonLd(html);
-  let title = stripTags(ld?.name || meta(html, 'og:title') || html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || '');
+  const heading = String(html).match(/<h3[^>]*font-semibold text-2xl[^>]*>([\s\S]*?)<\/h3>/i)?.[1];
+  let title = stripTags(ld?.name || heading || meta(html, 'og:title') || html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || '');
+  title = title.replace(/\s*\|\s*The StoryGraph\s*$/i, '');
   const linkedAuthors = [...String(html).matchAll(/href=["']\/authors\/[^"']+["'][^>]*>([\s\S]{1,80}?)<\/a>/gi)].map(match => stripTags(match[1])).filter(Boolean);
   let authors = (Array.isArray(ld?.author) ? ld.author : ld?.author ? [ld.author] : [])
     .map(author => stripTags(author?.name || author))
     .filter(Boolean);
   if (!authors.length) authors = [...new Set(linkedAuthors)];
   if (authors.length && / by /i.test(title)) title = title.split(/ by /i)[0].trim();
-  const description = stripTags(ld?.description || meta(html, 'og:description') || meta(html, 'description'));
+  const description = stripTags(ld?.description || '') || fullDescription(html) || stripTags(meta(html, 'og:description') || meta(html, 'description'));
   const coverUrl = ld?.image?.url || ld?.image || meta(html, 'og:image');
 
-  const chips = selector => [...String(html).matchAll(new RegExp(`href=["'][^"']*\\/${selector}\\/[^"']*["'][^>]*>([\\s\\S]{1,80}?)<\\/a>`, 'gi'))]
+  const legacyChips = selector => [...String(html).matchAll(new RegExp(`href=["'][^"']*\\/${selector}\\/[^"']*["'][^>]*>([\\s\\S]{1,80}?)<\\/a>`, 'gi'))]
     .map(match => stripTags(match[1]))
     .filter(Boolean);
+  const genres = [...new Set([...chips(html, 'teal'), ...legacyChips('genres')].map(titleCase))];
+  const moodChips = chips(html, 'pink');
+
+  const series = String(html).match(/<a href="\/series\/\d+">([^<]+)<\/a>\s*(?:<a href="\/series\/\d+">#([\d.]+)<\/a>)?/i);
+  const language = detail(html, 'Language');
+  const insights = parseInsights(extra.reviews || '', extra.warnings || '');
 
   return {
     title,
     authors,
     description,
     coverUrl,
-    tags: [...new Set([...chips('genres'), ...chips('moods')])],
-    rating: Number(ld?.aggregateRating?.ratingValue) || null,
-    isbn: (ld?.isbn || '').toString().replace(/[^0-9X]/gi, ''),
-    pages: Number(ld?.numberOfPages) || null,
-    insights: parseInsights(extra.reviews || '', extra.warnings || '', extra.counts || ''),
+    tags: genres,
+    moods: moodChips.filter(chip => !/-paced$/i.test(chip)),
+    pace: moodChips.find(chip => /-paced$/i.test(chip))?.replace(/-paced$/i, '') || '',
+    rating: Number(ld?.aggregateRating?.ratingValue) || insights.rating || null,
+    isbn: String(ld?.isbn || detail(html, 'ISBN/UID')).replace(/[^0-9X]/gi, ''),
+    pages: Number(ld?.numberOfPages) || Number(String(html).match(/>(\d+) pages</)?.[1]) || null,
+    publisher: detail(html, 'Publisher'),
+    language: LANGUAGES[language.toLowerCase()] || '',
+    publishedDate: detail(html, 'Edition Pub Date'),
+    series: series ? decode(series[1]).trim() : '',
+    seriesIndex: series?.[2] ? Number(series[2]) : null,
+    insights,
   };
+}
+
+/**
+ * The list behind "Similar books": one pane per book, with genre and mood
+ * chips but no rating. Panes appear twice (desktop and mobile) so ids are deduped.
+ */
+export function parseSimilarHtml(html) {
+  const books = [];
+  const seen = new Set();
+  const panes = String(html).replace(/<svg[\s\S]*?<\/svg>/gi, '').split(/(?=<div[^>]*\bbook-pane break-words\b)/i).slice(1);
+  for (const pane of panes) {
+    const id = pane.match(/^[^>]*?(?:id="book_|data-book-id=["']?)([a-f0-9-]{36})/i)?.[1];
+    if (!id || seen.has(id)) continue;
+    const title = stripTags(pane.match(/<h3[^>]*>[\s\S]*?<a href="\/books\/[^"]+">([\s\S]*?)<\/a>/i)?.[1] || '');
+    if (!title) continue;
+    seen.add(id);
+    const head = pane.match(/book-title-author-and-series[\s\S]*?<\/div>/i)?.[0] || '';
+    const moodChips = chips(pane, 'pink');
+    books.push({
+      id,
+      title,
+      authors: [...new Set([...head.matchAll(/href="\/authors\/[^"]+"[^>]*>([^<]+)<\/a>/gi)].map(match => decode(match[1]).trim()))],
+      coverUrl: pane.match(/<div class="book-cover">[\s\S]*?<img[^>]+src="([^"]+)"/i)?.[1] || '',
+      pages: Number(pane.match(/>(\d+) pages</)?.[1]) || null,
+      year: Number(detail(pane, 'Original Pub Year')) || null,
+      tags: chips(pane, 'teal').map(titleCase),
+      moods: moodChips.filter(chip => !/-paced$/i.test(chip)),
+      pace: moodChips.find(chip => /-paced$/i.test(chip))?.replace(/-paced$/i, '') || '',
+    });
+  }
+  return books;
 }
 
 export function parseSearchHtml(html) {

@@ -1,8 +1,9 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { KButton } from '@kindred/ui';
-import { checkSources, clearCache, forgetStoreKey, forgetStoryGraphCookies, forgetUsenetKey, getSettings, getStoreStatus, getStoryGraphStatus, getUsenetStatus, hideSuggestion, moveBooksFolder, saveSettings, saveStoreKey, saveStoryGraphCookies, saveUsenetKey } from '../api/settings.js';
-import { formatBytes, plural } from '../library/books.js';
+import { checkSources, clearCache, forgetStoreKey, forgetStoryGraphCookies, forgetUsenetKey, getSettings, getStoreStatus, getStoryGraphStatus, getUsenetStatus, hideSuggestion, importStoryGraphCookies, moveBooksFolder, openStoryGraphSignIn, saveSettings, saveStoreKey, saveStoryGraphCookies, saveUsenetKey } from '../api/settings.js';
+import { ago, formatBytes, plural } from '../library/books.js';
+import { fillFromStoryGraph, getStoryGraphShelfStatus, syncStoryGraph } from '../api/storygraph.js';
 import { saveTheme, savedTheme } from '../library/theme.js';
 
 const THEMES = [['system', 'Same as this computer'], ['light', 'Light'], ['dark', 'Dark']];
@@ -28,7 +29,7 @@ const load = () => run('load', async () => {
   // Asks Anna's Archive whether it is reachable, so it must not hold up the page.
   getStoreStatus().then(status => { store.value = status; }).catch(error => { store.value = { error: error.message }; });
   getUsenetStatus().then(status => { usenet.value = status; }).catch(error => { usenet.value = { error: error.message }; });
-  getStoryGraphStatus().then(status => { storygraph.value = status; }).catch(error => { storygraph.value = { error: error.message }; });
+  readStoryGraph();
 });
 const toggle = (source, event) => run(source.id, async () => {
   const on = event.target.checked;
@@ -55,7 +56,63 @@ const setUsenetKey = key => run('usenet', async () => {
   try { usenet.value = key ? await saveUsenetKey(key) : await forgetUsenetKey(); } finally { keys.usenet = ''; }
 });
 const setStoryGraphCookies = value => run('storygraph', async () => {
-  try { storygraph.value = value ? await saveStoryGraphCookies(value) : await forgetStoryGraphCookies(); } finally { keys.storygraph = ''; }
+  try {
+    if (value) { await saveStoryGraphCookies(value); readStoryGraph(); } else storygraph.value = await forgetStoryGraphCookies();
+  } finally { keys.storygraph = ''; }
+});
+// Asks StoryGraph whether the cookies still work, so like the Store it must not hold up the page.
+function readStoryGraph() {
+  getStoryGraphStatus({ check: true }).then(status => { storygraph.value = status; }).catch(error => { storygraph.value = { error: error.message }; });
+}
+const storyGraphNote = ref('');
+// Background lookups and the two-way sync of reading status and progress.
+const sgShelf = ref(null);
+let sgWatch = null;
+async function readShelfSync() {
+  clearTimeout(sgWatch);
+  try {
+    sgShelf.value = await getStoryGraphShelfStatus();
+    if (sgShelf.value.fill.running || sgShelf.value.sync.running) sgWatch = setTimeout(readShelfSync, 2000);
+  } catch { sgShelf.value = null; }
+}
+onMounted(readShelfSync);
+onBeforeUnmount(() => clearTimeout(sgWatch));
+const startSync = () => run('storygraph', async () => { sgShelf.value = await syncStoryGraph(); readShelfSync(); });
+const lookAgain = () => run('storygraph', async () => { sgShelf.value = await fillFromStoryGraph(true); readShelfSync(); });
+const syncLine = computed(() => {
+  const value = sgShelf.value;
+  if (!value) return '';
+  const { fill, sync } = value;
+  if (fill.running) return `Finding your books on StoryGraph, ${fill.done} of ${fill.total}.`;
+  if (sync.running) return 'Syncing reading status and progress.';
+  if (sync.error) return sync.error;
+  if (!sync.at) return 'Kindred syncs your reading with StoryGraph in the background, every half hour and after Kindle scans.';
+  const moves = [sync.pushed && `${plural(sync.pushed, 'change')} sent to StoryGraph`, sync.pulled && `${plural(sync.pulled, 'change')} taken from it`].filter(Boolean).join(', ');
+  return `Synced ${ago(sync.at)}${sync.username ? ` as ${sync.username}` : ''}. ${moves ? `${moves}.` : 'Already in step.'}`;
+});
+const openSignIn = () => run('storygraph', async () => {
+  const { opened } = await openStoryGraphSignIn();
+  storyGraphNote.value = `StoryGraph is open in ${opened}. Sign in there, then come back and choose Use my browser's sign-in.`;
+});
+const grabCookies = () => run('storygraph', async () => {
+  storyGraphNote.value = 'Reading your browser. macOS may ask to let Kindred use its cookie key: choose Allow.';
+  try {
+    const result = await importStoryGraphCookies();
+    if (!result.found) { storyGraphNote.value = ''; throw new Error('No StoryGraph sign-in found in Chrome, Brave, Edge, Arc or Firefox. Open the sign-in page, sign in, and try again.'); }
+    if (!result.saved) { storyGraphNote.value = ''; throw new Error(result.error); }
+    storyGraphNote.value = `Signed in with ${result.browser}.`;
+    storygraph.value = result;
+  } catch (error) { storyGraphNote.value = ''; throw error; }
+});
+const storyGraphState = computed(() => {
+  const value = storygraph.value;
+  if (!value?.configured) return null;
+  const how = value.via && value.via !== 'paste' ? `Using ${value.via}'s sign-in` : 'Cookies pasted';
+  const when = value.savedAt ? ` on ${new Date(value.savedAt).toLocaleDateString()}` : '';
+  if (!('ok' in value)) return { text: `${how}${when}. Checking.` };
+  if (!value.ok) return { text: `${how}${when}, but StoryGraph turned them away. Sign in again.`, bad: true };
+  if (!value.signedIn) return { text: `${how}${when}. Working, but signed out: StoryGraph shows less.`, bad: true };
+  return { text: `${how}${when}. Working.` };
 });
 const forget = () => run('cache', async () => { settings.value = await clearCache(); });
 const unhide = book => run('hidden', async () => { settings.value = await hideSuggestion(book, false); });
@@ -131,17 +188,37 @@ onMounted(load);
       </section>
 
       <section aria-labelledby="set-storygraph">
-        <header><h2 id="set-storygraph">StoryGraph</h2><p class="k-muted">StoryGraph metadata (description, genres, moods, cover, rating) joins book searches. It is behind Cloudflare, so paste the cookies from your signed-in browser.</p>
-          <p class="k-muted">DevTools → Application → Cookies → app.thestorygraph.com → copy <code>cf_clearance</code> and <code>_storygraph_session</code> as <code>name=value; name=value</code>.</p>
+        <header><h2 id="set-storygraph">StoryGraph</h2><p class="k-muted">Adds StoryGraph's description, genres, series, moods, pace, content warnings and similar books when Kindred finds details for a book.</p>
+          <p class="k-muted">StoryGraph only lets a real browser in. Sign in to StoryGraph in Chrome, Brave, Edge, Arc or Firefox, and Kindred borrows that browser's cookies. They stay on this computer. Safari can't be read.</p>
         </header>
         <div class="body">
           <p v-if="!storygraph" class="k-muted">Reading the cookies.</p>
           <p v-else-if="storygraph.error" class="k-alarm">{{ storygraph.error }}</p>
-          <div v-else-if="storygraph.configured" class="key"><span>Cookies saved</span><KButton variant="ghost" :disabled="Boolean(busy)" @click="setStoryGraphCookies('')">Forget cookies</KButton></div>
-          <form v-else class="key" @submit.prevent="setStoryGraphCookies((keys.storygraph || '').trim())">
-            <input v-model="keys.storygraph" type="text" autocomplete="off" class="k-input" aria-label="StoryGraph cookies" placeholder="cf_clearance=…; _storygraph_session=…">
-            <KButton type="submit" :working="busy === 'storygraph'" :disabled="!keys.storygraph?.trim() || Boolean(busy)">{{ busy === 'storygraph' ? 'Saving' : 'Save cookies' }}</KButton>
-          </form>
+          <template v-else>
+            <p v-if="storyGraphState" :class="storyGraphState.bad ? 'k-alarm' : ''" role="status">{{ storyGraphState.text }}</p>
+            <p v-if="storyGraphNote" class="k-muted" role="status">{{ storyGraphNote }}</p>
+            <div class="key">
+              <KButton :variant="storygraph.configured && !storyGraphState?.bad ? 'secondary' : 'primary'" :working="busy === 'storygraph'" :disabled="Boolean(busy)" @click="grabCookies">Use my browser's sign-in</KButton>
+              <KButton variant="ghost" :disabled="Boolean(busy)" @click="openSignIn">Open StoryGraph sign-in</KButton>
+              <KButton v-if="storygraph.configured" variant="ghost" :disabled="Boolean(busy)" @click="setStoryGraphCookies('')">Forget</KButton>
+            </div>
+            <div v-if="storygraph.configured && sgShelf" class="sync">
+              <p :class="sgShelf.sync.error ? 'k-alarm' : 'k-muted'" role="status">{{ syncLine }}</p>
+              <p class="k-muted">Kindred sends what you are reading and how far you are, and takes back books you mark read on StoryGraph. A book read on StoryGraph is never moved back.</p>
+              <div class="key">
+                <KButton :working="sgShelf.sync.running" :disabled="Boolean(busy) || sgShelf.fill.running || sgShelf.sync.running" @click="startSync">{{ sgShelf.sync.running ? 'Syncing' : 'Sync now' }}</KButton>
+                <KButton variant="ghost" :disabled="Boolean(busy) || sgShelf.fill.running" @click="lookAgain">Look up missing books again</KButton>
+              </div>
+            </div>
+            <details v-if="!storygraph.configured">
+              <summary>Paste cookies instead</summary>
+              <p class="k-muted">DevTools → Application → Cookies → app.thestorygraph.com → copy <code>cf_clearance</code> and <code>_storygraph_session</code> as <code>name=value; name=value</code>.</p>
+              <form class="key" @submit.prevent="setStoryGraphCookies((keys.storygraph || '').trim())">
+                <input v-model="keys.storygraph" type="text" autocomplete="off" class="k-input" aria-label="StoryGraph cookies" placeholder="cf_clearance=…; _storygraph_session=…">
+                <KButton type="submit" :working="busy === 'storygraph'" :disabled="!keys.storygraph?.trim() || Boolean(busy)">{{ busy === 'storygraph' ? 'Saving' : 'Save cookies' }}</KButton>
+              </form>
+            </details>
+          </template>
           <p v-if="problem.about === 'storygraph'" class="k-alarm" role="alert">{{ problem.text }}</p>
         </div>
       </section>

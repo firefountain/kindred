@@ -6,6 +6,7 @@ import ReadingBar from '../components/ReadingBar.vue';
 import SuggestionGrid from '../components/SuggestionGrid.vue';
 import { getRecommendations, getStorygraphSimilar } from '../api/library.js';
 import { useReading } from '../composables/useReading.js';
+import { STATUS_LABEL } from '../library/storygraph.js';
 import { ago, authorsLine, duration, formatBytes, isFieldChanged, plural, sourceName } from '../library/books.js';
 
 // `item` is the reactive draft owned by App and edited in place; `saved` is the
@@ -23,8 +24,9 @@ const props = defineProps({
   sending: Boolean,
   removing: Boolean,
   canDeleteFromKindle: Boolean,
+  askingStoryGraph: Boolean,
 });
-const emit = defineEmits(['back', 'save', 'undo', 'find', 'compare', 'send', 'delete-from-kindle', 'delete-from-shelf', 'store']);
+const emit = defineEmits(['back', 'save', 'undo', 'find', 'storygraph', 'compare', 'send', 'delete-from-kindle', 'delete-from-shelf', 'store']);
 
 const TYPES = [['book', 'Book'], ['comic', 'Comic'], ['periodical', 'Periodical'], ['dictionary', 'Dictionary'], ['document', 'Document']];
 const FIELDS = [
@@ -40,6 +42,38 @@ const FIELDS = [
   { key: 'description', label: 'Description' },
 ];
 const dirty = computed(() => props.changes > 0);
+
+// The page opens as a read-only view; the form is one click away and stays
+// open while there are unsaved changes.
+const editing = ref(false);
+const showForm = computed(() => editing.value || dirty.value);
+watch(() => props.saved.id, () => { editing.value = false; });
+watch(() => props.saving, (now, before) => { if (before && !now && !dirty.value) editing.value = false; });
+const languageName = code => {
+  try { return (code && new Intl.DisplayNames(['en'], { type: 'language' }).of(code)) || code; } catch { return code; }
+};
+const typeName = computed(() => TYPES.find(([id]) => id === props.item.type)?.[1] || '');
+const seriesLine = computed(() => props.item.series ? `${props.item.series}${props.item.seriesIndex != null && props.item.seriesIndex !== '' ? ` #${props.item.seriesIndex}` : ''}` : '');
+const facts = computed(() => [
+  ['Type', props.item.type !== 'book' ? typeName.value : ''],
+  ['Publisher', props.item.publisher],
+  ['Language', languageName(props.item.language)],
+  ['ISBN', props.item.isbn, true],
+  ['ASIN', props.item.asin, true],
+  ['Reading', props.item.type === 'comic' && props.item.rightToLeft ? 'Right to left' : ''],
+].filter(([, value]) => value));
+const paragraphs = computed(() => String(props.item.description || '').split(/\n\s*\n|\n/).map(line => line.trim()).filter(Boolean));
+const longDescription = computed(() => paragraphs.value.length > 3 || String(props.item.description || '').length > 700);
+const descriptionOpen = ref(false);
+watch(() => props.saved.id, () => { descriptionOpen.value = false; });
+const quickInsight = computed(() => {
+  const data = props.saved.storygraph;
+  if (!data) return '';
+  const pace = data.pace && Object.entries(data.pace).sort((left, right) => right[1] - left[1])[0]?.[0];
+  const moods = Object.entries(data.moods || {}).sort((left, right) => right[1] - left[1]).slice(0, 3).map(([mood]) => mood);
+  return [data.rating && `${data.rating.toFixed(2)} on StoryGraph`, pace && `${pace}-paced`, moods.join(', ')].filter(Boolean).join(' · ');
+});
+function showInsights() { document.getElementById('insights-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 const tagInput = ref('');
 // Authors are split on semicolons because names like "Haldeman, Joe" hold commas.
 // The text is kept apart from the list so typing a separator is not undone.
@@ -92,37 +126,46 @@ async function loadNext() {
   if (props.saved.type !== 'book' || !props.saved.title) return;
   next.value = { loading: true, error: '', off: false, groups: [] };
   try {
-    const moods = Object.entries(props.saved.storygraph?.moods || {}).sort((left, right) => right[1] - left[1]).map(([mood]) => mood);
     const [{ off = false, series, author, similar }, storyGraph] = await Promise.all([
       getRecommendations(props.libraryId, props.saved.id),
-      moods.length ? getStorygraphSimilar(moods).catch(() => ({ books: [] })) : { books: [] },
+      props.saved.storygraphId ? getStorygraphSimilar(props.saved.storygraphId).catch(() => ({ books: [] })) : { books: [] },
     ]);
     const groups = off ? [] : [
       { id: 'series', title: `More in ${series.name}`, books: series.books },
       { id: 'author', title: `More by ${author.name.split(', ').reverse().join(' ')}`, books: author.books },
-      { id: 'storygraph', title: 'StoryGraph readers also like', books: storyGraph.books || [] },
+      { id: 'storygraph', title: 'Similar on StoryGraph', books: storyGraph.books || [] },
       { id: 'similar', title: similar.genre ? `Well liked in ${similar.genre}` : 'Similar books', books: similar.books },
     ].filter(group => group.books.length);
     next.value = { loading: false, error: '', off, groups };
   } catch (error) { next.value = { loading: false, error: error.message, off: false, groups: [] }; }
 }
 // The page is rebuilt for each book, and better details make for better suggestions.
-watch(() => JSON.stringify([props.saved.title, props.saved.authors, props.saved.tags, props.saved.storygraph?.moods]), loadNext, { immediate: true });
+watch(() => JSON.stringify([props.saved.title, props.saved.authors, props.saved.tags, props.saved.storygraphId]), loadNext, { immediate: true });
+// Moods most readers picked get a bar; the long tail is one line.
 const moodEntries = computed(() => Object.entries(props.saved.storygraph?.moods || {}).sort((left, right) => right[1] - left[1]));
+const mainMoods = computed(() => moodEntries.value.filter(([, percent], index) => percent >= 10 || index < 3));
+const otherMoods = computed(() => moodEntries.value.slice(mainMoods.value.length));
 const scales = computed(() => {
   const data = props.saved.storygraph || {};
+  const yesNo = ['Yes', 'Complicated', 'No'];
   return [
     { title: 'Pace', values: data.pace && [data.pace.fast, data.pace.medium, data.pace.slow], labels: ['Fast', 'Medium', 'Slow'] },
     { title: 'Plot or character driven?', values: data.driven && [data.driven.plot, data.driven.mixed, data.driven.character], labels: ['Plot', 'A mix', 'Character'] },
-    { title: 'Strong character development?', values: data.development && [data.development.yes, data.development.complicated, data.development.no], labels: ['Yes', 'Complicated', 'No'] },
-    { title: 'Loveable characters?', values: data.loveable && [data.loveable.yes, data.loveable.complicated, data.loveable.no], labels: ['Yes', 'Complicated', 'No'] },
-    { title: 'Diverse cast?', values: data.diverse && [data.diverse.yes, data.diverse.complicated, data.diverse.no], labels: ['Yes', 'Complicated', 'No'] },
-    { title: 'Flaws a main focus?', values: data.flaws && [data.flaws.yes, data.flaws.complicated, data.flaws.no], labels: ['Yes', 'Complicated', 'No'] },
-  ].filter(scale => scale.values);
+    { title: 'Strong character development?', values: data.development && [data.development.yes, data.development.complicated, data.development.no], labels: yesNo },
+    { title: 'Loveable characters?', values: data.loveable && [data.loveable.yes, data.loveable.complicated, data.loveable.no], labels: yesNo },
+    { title: 'Diverse cast?', values: data.diverse && [data.diverse.yes, data.diverse.complicated, data.diverse.no], labels: yesNo },
+    { title: 'Flaws a main focus?', values: data.flaws && [data.flaws.yes, data.flaws.complicated, data.flaws.no], labels: yesNo },
+  ].filter(scale => scale.values)
+    .map(scale => ({ ...scale, parts: scale.labels.map((label, index) => ({ label, percent: scale.values[index] || 0 })) }));
 });
+// Most-reported first; a long list folds after the first few.
+const WARNINGS_SHOWN = 8;
 const warningGroups = computed(() => ['graphic', 'moderate', 'minor']
-  .map(severity => ({ severity, items: props.saved.storygraph?.warnings?.[severity] || [] }))
-  .filter(group => group.items.length));
+  .map(severity => {
+    const items = [...(props.saved.storygraph?.warnings?.[severity] || [])].sort((left, right) => (right.count || 0) - (left.count || 0));
+    return { severity, shown: items.slice(0, WARNINGS_SHOWN), more: items.slice(WARNINGS_SHOWN) };
+  })
+  .filter(group => group.shown.length));
 const nextSection = ref(null);
 function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoView(); }
 </script>
@@ -161,6 +204,23 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
           <span v-for="book in nextCovers" :key="book.id" class="mini" aria-hidden="true"><KBookCover :src="book.coverUrl" thumb /></span>
           <span>{{ plural(nextCount, 'book') }} to read next</span>
         </button>
+        <div v-if="!showForm" class="view">
+          <p v-if="seriesLine" class="series">{{ seriesLine }}</p>
+          <button v-if="quickInsight" type="button" class="insight-line" @click="showInsights">{{ quickInsight }}<span v-if="STATUS_LABEL[saved.storygraphStatus]"> · {{ STATUS_LABEL[saved.storygraphStatus] }} on StoryGraph</span></button>
+          <p v-else-if="saved.type === 'book'" class="insight-line none">No StoryGraph moods yet. <KButton variant="ghost" :working="askingStoryGraph" @click="emit('storygraph')">{{ askingStoryGraph ? 'Looking' : 'Get from StoryGraph' }}</KButton></p>
+          <ul v-if="item.tags?.length" class="chips" aria-label="Tags"><li v-for="tag in item.tags" :key="tag">{{ tag }}</li></ul>
+          <div v-if="paragraphs.length" class="description" :class="{ clamped: longDescription && !descriptionOpen }">
+            <p v-for="(paragraph, index) in paragraphs" :key="index">{{ paragraph }}</p>
+          </div>
+          <button v-if="longDescription" type="button" class="more" :aria-expanded="descriptionOpen" @click="descriptionOpen = !descriptionOpen">{{ descriptionOpen ? 'Show less' : 'Read more' }}</button>
+          <p v-if="!paragraphs.length && !facts.length && !item.tags?.length" class="k-muted">No details yet. Find details fills them in from the book sources, or add them yourself.</p>
+          <dl v-if="facts.length" class="facts">
+            <template v-for="[label, value, data] in facts" :key="label"><dt>{{ label }}</dt><dd :class="{ 'k-data': data }">{{ value }}</dd></template>
+          </dl>
+          <KButton class="edit" @click="editing = true">Edit details</KButton>
+        </div>
+        <template v-else>
+        <div class="form-head"><h2>Edit details</h2><KButton v-if="!dirty" variant="ghost" @click="editing = false">Done</KButton></div>
         <form id="book-form" @submit.prevent="emit('save')">
           <div class="field">
             <label for="f-type">Type</label>
@@ -190,35 +250,46 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
             <span class="source">{{ source(field.key) }}</span>
           </div>
         </form>
+        </template>
       </div>
     </div>
 
     <section v-if="saved.storygraph" class="insights" aria-labelledby="insights-title">
-      <h2 id="insights-title">From StoryGraph</h2>
-      <p class="muted">Reader-submitted signals. Not from the file.</p>
-      <p v-if="saved.storygraph.rating" class="rating">{{ saved.storygraph.rating.toFixed(2) }} stars<span v-if="saved.storygraph.reviews"> · {{ saved.storygraph.reviews.toLocaleString() }} reviews</span></p>
-      <div v-if="moodEntries.length" class="block">
+      <header>
+        <h2 id="insights-title">From StoryGraph</h2>
+        <p class="muted">What readers reported on StoryGraph, not what is in the file. <a v-if="saved.storygraphUrl" :href="saved.storygraphUrl" target="_blank" rel="noreferrer">Open on StoryGraph</a> · <button type="button" class="linkish" :disabled="askingStoryGraph" @click="emit('storygraph')">{{ askingStoryGraph ? 'Refreshing' : 'Refresh' }}</button></p>
+        <p v-if="saved.storygraph.rating" class="rating">{{ saved.storygraph.rating.toFixed(2) }} stars<span v-if="saved.storygraph.reviews" class="muted"> from {{ saved.storygraph.reviews.toLocaleString() }} reviews</span></p>
+      </header>
+      <div v-if="mainMoods.length" class="block">
         <h3>Moods</h3>
-        <div v-for="[mood, percent] in moodEntries" :key="mood" class="mood">
+        <div v-for="[mood, percent] in mainMoods" :key="mood" class="mood">
           <span class="mood-name">{{ mood }}</span>
-          <span class="mood-bar"><span :style="{ width: `${percent}%` }" /></span>
+          <span class="bar" aria-hidden="true"><span :style="{ width: `${percent}%` }" /></span>
           <span class="mood-pct">{{ percent }}%</span>
         </div>
+        <p v-if="otherMoods.length" class="muted">Also {{ otherMoods.map(([mood, percent]) => `${mood} ${percent}%`).join(', ') }}</p>
       </div>
-      <div v-for="scale in scales" :key="scale.title" class="block">
-        <h3>{{ scale.title }}</h3>
-        <div class="triple">
-          <span v-for="(label, index) in scale.labels" :key="label" class="triple-cell" :style="{ flex: `${scale.values[index] || 1} 1 0` }">{{ label }} {{ scale.values[index] }}%</span>
+      <div class="scales">
+        <div v-for="scale in scales" :key="scale.title" class="block">
+          <h3>{{ scale.title }}</h3>
+          <span class="stack" aria-hidden="true"><span v-for="(part, index) in scale.parts" :key="part.label" :class="`tone-${index}`" :style="{ width: `${part.percent}%` }" /></span>
+          <p class="legend"><span v-for="(part, index) in scale.parts" :key="part.label"><i :class="`tone-${index}`" aria-hidden="true" />{{ part.label }} {{ part.percent }}%</span></p>
         </div>
       </div>
       <div v-if="warningGroups.length" class="block">
         <h3>Content warnings</h3>
-        <div v-for="group in warningGroups" :key="group.severity">
+        <div v-for="group in warningGroups" :key="group.severity" class="severity">
           <h4>{{ group.severity }}</h4>
-          <div class="warnings"><span v-for="warning in group.items" :key="warning.name">{{ warning.name }} <small>{{ warning.count }}</small></span></div>
+          <div class="warnings">
+            <span v-for="warning in group.shown" :key="warning.name">{{ warning.name }}<small v-if="warning.count"> {{ warning.count }}</small></span>
+          </div>
+          <details v-if="group.more.length">
+            <summary>{{ group.more.length }} more</summary>
+            <div class="warnings"><span v-for="warning in group.more" :key="warning.name">{{ warning.name }}<small v-if="warning.count"> {{ warning.count }}</small></span></div>
+          </details>
         </div>
+        <p class="muted">The number is how many readers reported it.</p>
       </div>
-      <a v-if="saved.storygraphUrl" :href="saved.storygraphUrl" target="_blank" rel="noreferrer">Open on StoryGraph</a>
     </section>
 
     <section v-if="saved.type === 'book'" ref="nextSection" class="next" tabindex="-1" aria-labelledby="next-title">
@@ -238,24 +309,51 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
 </template>
 
 <style scoped>
+.view { display: grid; gap: 18px; margin-top: 8px; padding-top: 24px; border-top: 2px solid var(--k-ink); }
+.view .series { font-weight: 600; }
+.insight-line { justify-self: start; padding: 0; border: 0; background: none; color: var(--k-mid); font-size: 14px; text-align: left; text-decoration: underline; text-decoration-color: var(--k-line); text-underline-offset: 4px; }
+.insight-line:hover { color: var(--k-ink); }
+.insight-line.none { display: flex; align-items: center; gap: 8px; text-decoration: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.chips li { border: 1px solid var(--k-line); border-radius: 99px; padding: 4px 11px; font-size: 13px; }
+.description { display: grid; gap: 12px; max-width: 68ch; font-size: 16px; line-height: 1.6; }
+.description.clamped { max-height: 13em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.more { justify-self: start; margin-top: -8px; padding: 0; border: 0; background: none; font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 28px; margin: 4px 0 0; padding-top: 16px; border-top: 1px solid var(--k-line); font-size: 14px; }
+.facts dt { color: var(--k-mid); }
+.facts dd { margin: 0; }
+.view .edit { justify-self: start; }
+.form-head { display: flex; align-items: center; justify-content: space-between; margin: 8px 0 12px; }
+.form-head h2 { font-size: 18px; }
 .peek { display: flex; align-items: center; gap: 6px; min-height: 44px; margin: -12px 0 24px; padding: 0; border: 0; background: none; font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
 .mini { width: 36px; }
 .mini + span:not(.mini) { margin-left: 8px; }
-.insights { margin-top: 56px; padding-top: 24px; border-top: 2px solid var(--k-ink); display: grid; gap: 14px; }
+.insights { margin-top: 56px; padding-top: 24px; border-top: 2px solid var(--k-ink); display: grid; gap: 24px; }
+.insights header { display: grid; gap: 6px; }
 .insights h2 { font-size: 24px; }
-.insights h3 { font-size: 15px; margin-bottom: 6px; }
-.insights h4 { font-size: 13px; text-transform: capitalize; margin: 8px 0 4px; }
+.insights h3 { font-size: 15px; margin-bottom: 8px; }
+.insights h4 { font-size: 13px; text-transform: capitalize; margin: 10px 0 6px; }
 .insights .rating { font-weight: 700; }
-.insights .muted { color: var(--k-mid); font-size: 13px; }
-.mood { display: grid; grid-template-columns: 110px 1fr 44px; align-items: center; gap: 8px; font-size: 13px; }
-.mood-bar { height: 8px; border-radius: 99px; background: var(--k-line); overflow: hidden; }
-.mood-bar span { display: block; height: 100%; background: var(--k-ink); }
-.mood-pct { text-align: right; }
-.triple { display: flex; gap: 3px; font-size: 12px; }
-.triple-cell { padding: 6px 8px; border-radius: 6px; background: var(--k-paper-2, #eee); white-space: nowrap; overflow: hidden; }
+.linkish { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.insights .muted { color: var(--k-mid); font-size: 13px; font-weight: 400; }
+.mood { display: grid; grid-template-columns: 110px 1fr 44px; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 4px; text-transform: capitalize; }
+.mood + .muted { margin-top: 6px; }
+.bar { height: 8px; border-radius: 99px; background: var(--k-line); overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--k-ink); }
+.mood-pct { text-align: right; font-variant-numeric: tabular-nums; }
+.scales { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 20px 32px; }
+.stack { display: flex; gap: 2px; height: 10px; border-radius: 99px; overflow: hidden; background: var(--k-line); }
+.stack span { display: block; height: 100%; }
+.tone-0 { background: var(--k-ink); }
+.tone-1 { background: color-mix(in srgb, var(--k-ink) 50%, transparent); }
+.tone-2 { background: color-mix(in srgb, var(--k-ink) 22%, transparent); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.legend i { display: inline-block; width: 8px; height: 8px; border-radius: 99px; margin-right: 5px; }
 .warnings { display: flex; flex-wrap: wrap; gap: 6px; }
 .warnings span { border: 1px solid var(--k-line); border-radius: 6px; padding: 3px 7px; font-size: 12px; }
-.warnings small { color: var(--k-mid); }
+.warnings small { color: var(--k-mid); font-variant-numeric: tabular-nums; }
+.severity details { margin-top: 6px; }
+.severity summary { cursor: pointer; font-size: 12px; color: var(--k-mid); margin-bottom: 6px; }
 .next { margin-top: 56px; padding-top: 24px; border-top: 2px solid var(--k-ink); scroll-margin-top: 80px; outline: 0; }
 .next > p:empty { display: none; }
 .next h2 { font-size: 26px; }
