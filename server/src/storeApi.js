@@ -225,6 +225,13 @@ export function createStoreRouter(options = {}) {
     return res.json({ configured: true });
   });
 
+  router.delete('/usenet/key', (_req, res) => {
+    try { fs.rmSync(path.join(dataDir, 'deepbrid.json'), { force: true }); } catch { /* none */ }
+    usenetProvider = null;
+    usenetKey = null;
+    return res.json({ configured: false });
+  });
+
   router.get('/usenet/search', async (req, res) => {
     const query = String(req.query.q || '').trim();
     if (!query) return res.status(400).json({ error: 'q is required' });

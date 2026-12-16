@@ -1,13 +1,14 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { KButton } from '@kindred/ui';
-import { checkSources, clearCache, forgetStoreKey, getSettings, getStoreStatus, hideSuggestion, moveBooksFolder, saveSettings, saveStoreKey } from '../api/settings.js';
+import { checkSources, clearCache, forgetStoreKey, forgetUsenetKey, getSettings, getStoreStatus, getUsenetStatus, hideSuggestion, moveBooksFolder, saveSettings, saveStoreKey, saveUsenetKey } from '../api/settings.js';
 import { formatBytes, plural } from '../library/books.js';
 import { saveTheme, savedTheme } from '../library/theme.js';
 
 const THEMES = [['system', 'Same as this computer'], ['light', 'Light'], ['dark', 'Dark']];
 const settings = ref(null);
 const store = ref(null);
+const usenet = ref(null);
 const theme = ref(savedTheme());
 const keys = reactive({}); // typed, not yet saved, by source id ('store' for the Store)
 const answers = ref({}); // the last check, by source id
@@ -25,6 +26,7 @@ const load = () => run('load', async () => {
   settings.value = await getSettings();
   // Asks Anna's Archive whether it is reachable, so it must not hold up the page.
   getStoreStatus().then(status => { store.value = status; }).catch(error => { store.value = { error: error.message }; });
+  getUsenetStatus().then(status => { usenet.value = status; }).catch(error => { usenet.value = { error: error.message }; });
 });
 const toggle = (source, event) => run(source.id, async () => {
   const on = event.target.checked;
@@ -46,6 +48,9 @@ async function ask() {
 }
 const setStoreKey = key => run('store', async () => {
   try { store.value = { ...store.value, ...await (key ? saveStoreKey(key) : forgetStoreKey()) }; } finally { keys.store = ''; }
+});
+const setUsenetKey = key => run('usenet', async () => {
+  try { usenet.value = key ? await saveUsenetKey(key) : await forgetUsenetKey(); } finally { keys.usenet = ''; }
 });
 const forget = () => run('cache', async () => { settings.value = await clearCache(); });
 const unhide = book => run('hidden', async () => { settings.value = await hideSuggestion(book, false); });
@@ -117,6 +122,21 @@ onMounted(load);
             <KButton type="submit" :working="busy === 'store'" :disabled="!keys.store?.trim() || Boolean(busy)">{{ busy === 'store' ? 'Saving' : 'Save key' }}</KButton>
           </form>
           <p v-if="problem.about === 'store'" class="k-alarm" role="alert">{{ problem.text }}</p>
+        </div>
+      </section>
+
+      <section aria-labelledby="set-usenet">
+        <header><h2 id="set-usenet">Usenet</h2><p class="k-muted">A Deepbrid API key lets Kindred search NZBIndex and download EPUB/PDF posts through Deepbrid. Stored on this computer.</p></header>
+        <div class="body">
+          <p v-if="!usenet" class="k-muted">Reading the key.</p>
+          <p v-else-if="usenet.error" class="k-alarm">{{ usenet.error }}</p>
+          <div v-else-if="usenet.configured" class="key"><span>Deepbrid key saved</span><KButton variant="ghost" :disabled="Boolean(busy)" @click="setUsenetKey('')">Forget key</KButton></div>
+          <form v-else class="key" @submit.prevent="setUsenetKey((keys.usenet || '').trim())">
+            <input v-model="keys.usenet" type="password" autocomplete="off" class="k-input" aria-label="Deepbrid API key" placeholder="Paste the Deepbrid key">
+            <KButton type="submit" :working="busy === 'usenet'" :disabled="!keys.usenet?.trim() || Boolean(busy)">{{ busy === 'usenet' ? 'Saving' : 'Save key' }}</KButton>
+            <a href="https://www.deepbrid.com/account" target="_blank" rel="noreferrer">Get a key</a>
+          </form>
+          <p v-if="problem.about === 'usenet'" class="k-alarm" role="alert">{{ problem.text }}</p>
         </div>
       </section>
 
