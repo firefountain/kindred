@@ -153,6 +153,12 @@ export function createLibraryStore(dataDir, options = {}) {
       lastSeenAt: new Date().toISOString(),
       metadataSource: { ...(fresh.metadataSource || {}), ...(saved.metadataSource || {}) },
     };
+    // A title that only ever came from the file name gives way to a better reading of it.
+    for (const field of ['title', 'authors']) {
+      if (!/^(device filename|missing)$/.test(saved.metadataSource?.[field] || '') || !fresh[field]?.length) continue;
+      merged[field] = fresh[field];
+      merged.metadataSource[field] = fresh.metadataSource?.[field] || saved.metadataSource[field];
+    }
     return merged;
   }
 

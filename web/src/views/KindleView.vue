@@ -1,7 +1,9 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { KBookCover, KButton, KEmptyState, KPairMark } from '@kindred/ui';
-import { authorsLine, formatBytes, isKindleFolder, isOnShelf, kindleIssues, plural } from '../library/books.js';
+import ReadingBar from '../components/ReadingBar.vue';
+import { useReading } from '../composables/useReading.js';
+import { authorsLine, formatBytes, isOnShelf, kindleIssues, plural } from '../library/books.js';
 
 const props = defineProps({
   library: { type: Object, default: null },
@@ -14,10 +16,11 @@ const props = defineProps({
   syncing: Boolean,
   removingId: { type: String, default: '' },
 });
-const emit = defineEmits(['open', 'remove', 'scan', 'sync', 'recheck']);
+const emit = defineEmits(['open', 'delete', 'scan', 'sync', 'recheck']);
 
-const TYPES = [['book', 'Books'], ['periodical', 'Periodicals'], ['dictionary', 'Dictionaries'], ['document', 'Documents']];
-const REMOVE = { duplicate: 'Remove this copy', leftover: 'Remove leftover', unknown: 'Remove' };
+const { progressOf } = useReading();
+const TYPES = [['book', 'Books'], ['comic', 'Comics'], ['periodical', 'Periodicals'], ['dictionary', 'Dictionaries'], ['document', 'Documents']];
+const REMOVE = { duplicate: 'Delete this copy', leftover: 'Delete leftover', unknown: 'Delete' };
 const picked = ref('book');
 const tabs = computed(() => TYPES
   .map(([id, label]) => ({ id, label, count: props.items.filter(item => item.type === id).length }))
@@ -26,6 +29,9 @@ const tabs = computed(() => TYPES
 const type = computed(() => (tabs.value.some(tab => tab.id === picked.value) ? picked.value : tabs.value[0]?.id));
 const issues = computed(() => kindleIssues(props.items, props.shelfItems));
 const shown = computed(() => props.items.filter(item => item.type === type.value).filter(props.search));
+const ticked = ref([]);
+const chosen = computed(() => shown.value.filter(item => ticked.value.includes(item.id))); // only what is on screen
+const allTicked = computed(() => chosen.value.length === shown.value.length);
 </script>
 
 <template>
@@ -53,29 +59,33 @@ const shown = computed(() => props.items.filter(item => item.type === type.value
         <ul>
           <li v-for="{ item, kind, why } in issues" :key="item.id">
             <span class="thumb"><KBookCover :src="item.coverUrl" grey thumb /></span>
-            <div class="what"><p class="k-book-title">{{ item.title }}</p><p class="k-muted">{{ why }}{{ isKindleFolder(item) ? ' It is a Kindle folder, so remove it on the Kindle itself.' : '' }}</p><p class="k-data k-muted file">{{ item.fileName }}</p></div>
+            <div class="what"><p class="k-book-title">{{ item.title }}</p><p class="k-muted">{{ why }}</p><p class="k-data k-muted file">{{ item.fileName }}</p></div>
             <div class="actions">
               <KButton v-if="kind !== 'duplicate'" @click="emit('open', item)">Open details</KButton>
-              <KButton v-if="!isKindleFolder(item)" variant="danger" :working="removingId === item.id" :disabled="Boolean(removingId)" @click="emit('remove', item)">{{ removingId === item.id ? 'Removing' : REMOVE[kind] }}</KButton>
+              <KButton variant="danger" :working="removingId === item.id" :disabled="Boolean(removingId)" @click="emit('delete', [item])">{{ removingId === item.id ? 'Deleting' : REMOVE[kind] }}</KButton>
             </div>
           </li>
         </ul>
       </section>
 
       <section class="all" aria-label="Everything on the Kindle">
-        <div class="filters"><button v-for="tab in tabs" :key="tab.id" type="button" class="filter" :aria-pressed="type === tab.id" @click="picked = tab.id">{{ tab.label }} {{ tab.count }}</button></div>
+        <div class="filters"><button v-for="tab in tabs" :key="tab.id" type="button" class="filter" :aria-pressed="type === tab.id" @click="picked = tab.id">{{ tab.label }} {{ tab.count }}</button>
+          <KButton v-if="chosen.length" class="bulk" variant="danger" :working="Boolean(removingId)" @click="emit('delete', chosen)">{{ removingId ? 'Deleting' : `Delete ${chosen.length} from Kindle` }}</KButton>
+        </div>
         <KEmptyState v-if="!shown.length" title="Nothing here" :description="searching ? 'Nothing in this group matches that search.' : 'The last scan found nothing on the Kindle.'" />
         <div v-else class="scroll">
           <table>
-            <thead><tr><th scope="col">Title</th><th scope="col">Author</th><th scope="col">Format</th><th scope="col" class="size">Size</th><th scope="col">Where it is</th><th scope="col"><span class="k-sr">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col" class="tick"><label><input type="checkbox" :checked="allTicked" aria-label="Select all" @change="ticked = allTicked ? [] : shown.map(item => item.id)"></label></th><th scope="col">Title</th><th scope="col">Author</th><th scope="col">Format</th><th scope="col" class="size">Size</th><th scope="col">Read</th><th scope="col">Where it is</th><th scope="col"><span class="k-sr">Actions</span></th></tr></thead>
             <tbody>
               <tr v-for="item in shown" :key="item.id">
+                <td class="tick"><label><input v-model="ticked" type="checkbox" :value="item.id" :aria-label="`Select ${item.title}`"></label></td>
                 <th scope="row"><div class="title"><span class="thumb"><KBookCover :src="item.coverUrl" grey thumb /></span><button type="button" class="k-book-title" @click="emit('open', item)">{{ item.title }}</button></div></th>
                 <td :class="{ 'k-muted': !item.authors?.length }">{{ authorsLine(item) || 'No author yet' }}</td>
                 <td class="k-data">{{ item.format }}</td>
                 <td class="k-data size">{{ formatBytes(item.size) || '–' }}</td>
+                <td><ReadingBar v-if="progressOf(item)?.percent != null" :percent="progressOf(item).percent" /><span v-else class="k-muted">–</span></td>
                 <td><div class="where"><KPairMark :shelf="isOnShelf(item, shelfItems)" kindle /> {{ isOnShelf(item, shelfItems) ? 'Shelf and Kindle' : 'Kindle only' }}</div></td>
-                <td class="last"><KButton v-if="!isKindleFolder(item)" variant="ghost" class="k-alarm" :aria-label="`Remove ${item.title} from the Kindle`" :disabled="Boolean(removingId)" @click="emit('remove', item)">Remove</KButton></td>
+                <td class="last"><KButton variant="ghost" class="k-alarm" :aria-label="`Delete ${item.title} from the Kindle`" :disabled="Boolean(removingId)" @click="emit('delete', [item])">Delete</KButton></td>
               </tr>
             </tbody>
           </table>
@@ -108,6 +118,11 @@ table { width: 100%; min-width: 860px; border-collapse: collapse; }
 th, td { padding: 10px 20px 10px 0; border-bottom: 1px solid var(--k-line); text-align: left; font-weight: 400; }
 thead th { color: var(--k-mid); font-size: 13px; }
 tbody th { width: 38%; }
+.all .filters { min-height: 52px; }
+.bulk { margin-left: auto; }
+.tick { width: 44px; padding: 0; }
+.tick label { display: grid; place-items: center start; width: 44px; height: 44px; }
+.tick input { width: 18px; height: 18px; margin: 0; accent-color: var(--k-ink); }
 .size { text-align: right; white-space: nowrap; }
 .title { display: flex; align-items: center; gap: 14px; }
 .title button { min-height: 44px; padding: 0; border: 0; background: none; font-size: 16px; text-align: left; }

@@ -1,7 +1,7 @@
 // Pure helpers shared by the screens. No Vue, no network.
 
 export const EDIT_FIELDS = [
-  'type', 'title', 'authors', 'series', 'seriesIndex', 'publisher',
+  'type', 'title', 'authors', 'rightToLeft', 'series', 'seriesIndex', 'publisher',
   'language', 'isbn', 'asin', 'tags', 'description',
 ];
 
@@ -18,6 +18,9 @@ const SOURCES = {
   manual: 'You',
   'Kindred edit': 'You',
   merged: 'Several sources',
+  'device filename': 'From the file name',
+  'Your shelf': 'From your shelf',
+  'metadata.calibre': 'Calibre',
   embedded: 'From the file',
   'embedded EPUB': 'From the file',
 };
@@ -46,6 +49,25 @@ export function ago(date, now = Date.now()) {
   return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.ceil(value) || 0, unit).replace('this minute', 'just now');
 }
 
+// Rounded down, so only a finished book says 100%.
+export const percentText = share => `${Math.floor(share * 100 + 1e-6)}%`;
+
+export function duration(ms) {
+  const minutes = Math.round((ms || 0) / 60_000);
+  if (minutes < 60) return minutes ? `${minutes} min` : '';
+  return minutes < 600 && minutes % 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${Math.round(minutes / 60)} h`;
+}
+
+// The last 26 weeks for a calendar, Monday first, ending today.
+// `days` is { '2026-12-12': highlights }; a day in it was read on.
+export function readingDays(days, today = new Date()) {
+  const count = 25 * 7 + (today.getDay() + 6) % 7 + 1;
+  return Array.from({ length: count }, (_, index) => {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - count + 1 + index).toLocaleDateString('sv');
+    return { date, read: date in days, marks: days[date] || 0 };
+  });
+}
+
 export function isFieldChanged(saved, item, field) {
   const value = source => JSON.stringify(source?.[field] ?? '');
   const empty = text => (text === '[]' ? '""' : text);
@@ -71,7 +93,12 @@ export function isOnShelf(kindleItem, shelfItems) {
   return shelfItems.some(item => isOnKindle(item) && lower(item.sync.filename) === lower(kindleItem.fileName));
 }
 
-// Kindle stores some books as .sdr folders, which the server refuses to delete.
+// The Kindle's own entry for a book sent from the shelf, if it is still there.
+export function kindleCopy(shelfItem, kindleItems) {
+  return (isOnKindle(shelfItem) && kindleItems.find(item => lower(item.fileName) === lower(shelfItem.sync.filename))) || null;
+}
+
+// For some books only the .sdr folder with the Kindle's notes can be seen over USB.
 export function isKindleFolder(item) {
   return item.sourceKind === 'kindle-package' || /\.sdr$/i.test(item.fileName || '');
 }

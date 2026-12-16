@@ -12,6 +12,9 @@ const status = ref({ configured: false, keyConfigured: false, reachable: false }
 // Coming back to the Store shows the last search again; the server has it saved.
 const LAST_SEARCH = 'kindred-store-search';
 const query = ref(props.find || sessionStorage.getItem(LAST_SEARCH) || '');
+const KINDS = [['all', 'Everything'], ['books', 'Books'], ['comics', 'Comics']];
+const kind = ref((!props.find && sessionStorage.getItem(`${LAST_SEARCH}-kind`)) || 'all');
+const found = ref('all'); // the kind the results on screen are for
 const kept = ref(null); // set when the results are saved ones
 const searching = ref(false);
 const source = ref('');
@@ -130,17 +133,20 @@ async function importTelegram(hit) {
   } catch (error) { message.value = error.message; }
 }
 
+function pickKind(id) { if (searching.value) return; kind.value = id; search(); }
 async function search(fresh = false) {
   const q = query.value.trim();
   if (!q || searching.value) return;
   searching.value = true;
   message.value = '';
   try {
-    const payload = await call(`/search?q=${encodeURIComponent(q)}${fresh ? '&fresh=1' : ''}`);
+    const payload = await call(`/search?q=${encodeURIComponent(q)}&kind=${kind.value}${fresh ? '&fresh=1' : ''}`);
     results.value = payload.results || [];
     source.value = payload.source || '';
+    found.value = kind.value;
     kept.value = payload.savedAt ? { since: ago(payload.savedAt), stale: Boolean(payload.stale) } : null;
     sessionStorage.setItem(LAST_SEARCH, q);
+    sessionStorage.setItem(`${LAST_SEARCH}-kind`, kind.value);
   } catch (error) { message.value = error.message; results.value = []; kept.value = null; }
   finally { searching.value = false; }
 }
@@ -194,8 +200,11 @@ onBeforeUnmount(stopPolling);
         <label class="searchbox"><Search :size="20" aria-hidden="true" /><input v-model="query" type="search" aria-label="Search the store" placeholder="Title, author or ISBN"></label>
         <KButton type="submit" variant="primary" :working="searching">{{ searching ? 'Searching' : 'Search' }}</KButton>
       </form>
+      <div class="filters" role="group" aria-label="What to search for">
+        <button v-for="[id, label] in KINDS" :key="id" type="button" class="filter" :aria-pressed="kind === id" @click="pickKind(id)">{{ label }}</button>
+      </div>
       <div class="state k-muted">
-        <span role="status">{{ searching ? 'Searching' : source ? `${plural(results.length, 'EPUB')} found${kept ? `, saved ${kept.since}` : ''}${kept?.stale ? '. Anna’s Archive did not answer just now' : ''}` : status.reachable ? 'Connected to Anna’s Archive' : 'Anna’s Archive is not reachable right now' }}</span>
+        <span role="status">{{ searching ? 'Searching' : source ? `${plural(results.length, { books: 'book', comics: 'comic' }[found] || 'result')} found${kept ? `, saved ${kept.since}` : ''}${kept?.stale ? '. Anna’s Archive did not answer just now' : ''}` : status.reachable ? 'Connected to Anna’s Archive' : 'Anna’s Archive is not reachable right now' }}</span>
         <KButton v-if="kept && !searching" variant="ghost" @click="search(true)">Search again</KButton>
         <KButton v-if="!configured" variant="ghost" @click="emit('settings')">Add a member key for faster downloads</KButton>
       </div>
@@ -213,7 +222,7 @@ onBeforeUnmount(stopPolling);
           <KButton v-else class="add" :working="isBusy(result.md5)" :aria-label="`${STATUS[statusOf(result.md5)]?.label || 'Add to shelf'}: ${result.title}`" @click="download(result)">{{ STATUS[statusOf(result.md5)]?.label || 'Add to shelf' }}</KButton>
         </li>
       </ul>
-      <KEmptyState v-else-if="source && !searching" title="No EPUBs found" description="Try fewer words, or the ISBN." />
+      <KEmptyState v-else-if="source && !searching" :title="found === 'all' ? 'Nothing found' : `No ${found} found`" :description="found === 'comics' ? 'Try fewer words, or just the series name.' : 'Try fewer words, or the ISBN.'" />
     </main>
 
     <aside class="dock" aria-labelledby="arriving-title">
@@ -224,7 +233,7 @@ onBeforeUnmount(stopPolling);
       <ul v-if="arriving.length" aria-live="polite">
         <li v-for="job in arriving" :key="job.id"><p class="k-book-title">{{ job.title || job.md5 }}</p><p :class="job.status === 'failed' ? 'k-alarm' : 'k-muted'">{{ job.status === 'failed' && job.error ? job.error : STATUS[job.status]?.note }}</p></li>
       </ul>
-      <p v-else class="k-muted">Books you add from the Store land here, then on your shelf.</p>
+      <p v-else class="k-muted">Books and comics you add from the Store land here, then on your shelf.</p>
     </aside>
   </div>
 </template>
@@ -233,6 +242,7 @@ onBeforeUnmount(stopPolling);
 .search { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 .search .searchbox { flex: 1 1 300px; min-height: 56px; border-color: var(--k-ink); font-size: 18px; }
 .search .k-button { min-height: 56px; padding: 0 26px; }
+.filters { margin-top: 10px; }
 .state { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; min-height: 44px; margin: 8px 0; font-size: 14px; }
 .results { border-top: 2px solid var(--k-ink); }
 .results li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px 0; border-bottom: 1px solid var(--k-line); }

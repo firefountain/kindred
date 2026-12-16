@@ -11,6 +11,7 @@ function cleanPackageName(name) {
   return name
     .replace(/\.sdr$/i, '')
     .replace(/_[0-9a-f]{8}-[0-9a-f-]{27,}$/i, '')
+    .replace(/_[0-9A-F]{32}$/i, '')
     .replace(/_B[0-9A-Z]{9}$/i, '')
     .replace(/_OP[0-9A-Z]{20,}$/i, '')
     .replaceAll('_', ' ')
@@ -22,14 +23,16 @@ function extractAsin(name = '') {
   return name.match(/_(B[0-9A-Z]{9})(?:\.sdr)?$/i)?.[1]?.toUpperCase() || '';
 }
 
-function inferTitleAndAuthors(name) {
+export function inferTitleAndAuthors(name) {
   const title = cleanPackageName(name);
   const parts = title.split(/\s+-\s+/).map(value => value.trim()).filter(Boolean);
   if (parts.length < 2) return { title, authors: [] };
+  // "Weir, Andy - Project Hail Mary"
+  if (/^[\p{L}.'-]+( [\p{L}.'-]+)?, [\p{L}. '-]+$/u.test(parts[0])) return { title: parts.slice(1).join(' - '), authors: [parts[0]] };
   const final = parts.at(-1);
   const looksLikeAuthor = /^[\p{L}. '-]{3,60}$/u.test(final)
     && final.split(/\s+/).length <= 5
-    && !/\b(book|volume|edition|squadron|history|dictionary)\b/i.test(final);
+    && !/\b(book|volume|edition|squadron|history|dictionary|novel|with|the|of|a|in|to|for)\b/i.test(final);
   return looksLikeAuthor
     ? { title: parts.slice(0, -1).join(' - '), authors: [final] }
     : { title, authors: [] };
@@ -170,11 +173,17 @@ function applyCalibreMetadata(item, entry) {
 
 export function resolveKindleItems(objects, buildPath, calibreMetadata = []) {
   const candidates = [];
+  // "Dune.sdr" beside "Dune.mobi" holds that book's notes; it is not a second book.
+  const stem = path => path.replace(/\.[^./]+$/, '').toLowerCase();
+  const books = new Set([...objects.values()]
+    .filter(info => !info.isFolder && BOOK_EXTENSIONS.has(extension(info.filename)))
+    .map(info => stem(buildPath(info, objects))));
   for (const info of objects.values()) {
     const path = buildPath(info, objects);
     if (!path.toLowerCase().startsWith('/documents/')) continue;
 
     if (info.isFolder && /\.sdr$/i.test(info.filename)) {
+      if (books.has(stem(path))) continue;
       const inferred = inferTitleAndAuthors(info.filename);
       if (!inferred.title) continue;
       candidates.push(makeBase({ info, path, title: inferred.title, authors: inferred.authors,

@@ -36,13 +36,19 @@ function parseYear(value = '') {
 }
 
 // The author link is marked only by its icon. Semicolons separate people; a
-// comma may sit inside one name ("Wells, H. G."), so it never splits.
+// comma may sit inside one name ("Wells, H. G."), so it only splits a list of
+// three or more that are mostly full names ("Garth Ennis, Jacen Burrows, Juanmar").
 function parseAuthors(block) {
   const link = block.match(/<a\b[^>]*>\s*<span[^>]*mdi--user-edit[^>]*><\/span>([\s\S]*?)<\/a>/i);
   return stripTags(link?.[1])
     .replace(/\s*\[[^\]]*\]\s*$/, '') // the same names again, as catalogued
+    .replace(/\s*\([^)]*\)/g, '') // "(artist, cover)": before the commas are read
     .split(';')
-    .map(name => name.replace(/\s*\([^)]*\)/g, '').replace(/,\s*\d{4}\s*-\s*(?:\d{4})?\s*$/, '').trim())
+    .flatMap(entry => {
+      const names = entry.split(',').map(name => name.trim()).filter(Boolean);
+      return names.length > 2 && names.filter(name => name.includes(' ')).length > names.length / 2 ? names : [entry];
+    })
+    .map(name => name.replace(/,\s*\d{4}\s*-\s*(?:\d{4})?\s*$/, '').trim())
     .filter(Boolean);
 }
 
@@ -83,14 +89,16 @@ export function parseAnnasResults(html, baseUrl) {
 
     // Start at this book's own link: `block` also holds the tail of the one before.
     const own = text.slice(occurrence.index, end);
-    const authors = parseAuthors(own);
+    // Files listed by name alone often repeat that name as the author.
+    const authors = [...new Set(parseAuthors(own))].filter(name => name !== title);
     const details = parseDetails(own);
-    const coverUrl = absolute(firstAttr(block, 'src'), baseUrl);
+    const picture = firstAttr(block, 'src');
+    const coverUrl = picture ? absolute(picture, baseUrl) : ''; // an empty one would point at the site itself
 
     results.push({
       source: 'annas-archive',
       md5,
-      title,
+      title: title.replace(/\.(epub|cbr|cbz)$/i, ''), // many comics are listed by file name
       authors,
       year: details.year,
       language: stripTags(block.match(/<span[^>]*class=["'][^"']*language[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)?.[1] || ''),

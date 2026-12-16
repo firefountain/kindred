@@ -50,6 +50,7 @@ function setup(overrides = {}) {
     },
   };
 
+  const toKindle = async ({ fileName, bytes }) => ({ filename: fileName, bytes });
   const uploads = [];
   const upload = async args => { uploads.push(args); return { verified: true, filename: args.filename }; };
 
@@ -64,7 +65,7 @@ function setup(overrides = {}) {
     store,
     provider,
     local,
-    upload,
+    upload, toKindle,
     lock: task => task(),
     ...overrides,
   }));

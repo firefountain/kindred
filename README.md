@@ -33,11 +33,23 @@ See [the next two-day execution plan](docs/plans/KINDRED_NEXT_2_DAYS_PLAN.md).
 
 ## Shelf, Store, Kindle
 
-The app has three places:
+The main places:
 
-- **Shelf** — your local books (EPUB), kept under the OS application-data directory. Books come *in* here: add EPUB files or ZIPs of them, or get them from the Store. Each book is enriched with metadata on arrival. Editing a shelf book changes only your local copy.
+- **Shelf** — your local books (EPUB), kept under the OS application-data directory. Books come *in* here: add EPUB files, CBZ or CBR comics, or ZIPs of them, or get them from the Store. Each book is enriched with metadata on arrival. Editing a shelf book changes only your local copy.
 - **Store** — discovery only. What you take from it lands on the Shelf.
-- **Kindle** — what is on the device, as of the last scan. Books go *out* here: pick covers on the Shelf and press **Send**, or open one book and use **Send to Kindle** (the shelf keeps its copy, and the Kindle list refreshes). The Kindle page lists second copies, leftovers and unidentified files first, and **Remove** deletes a file from the device. Books Amazon keeps in `.sdr` folders can only be removed on the Kindle itself. Editing a Kindle book and **Update Kindle catalogue** write to `metadata.calibre` on the device.
+- **Kindle** — what is on the device, as of the last scan. Books go *out* here: pick covers on the Shelf and press **Send**, or open one book and use **Send to Kindle** (the shelf keeps its copy, and the Kindle list refreshes). The Kindle page lists second copies, leftovers and unidentified files first, and **Delete** removes a book from the device together with its `.sdr` folder of notes and highlights. Tick several to delete them at once. To delete from the shelf, pick covers, or open a book, and use **Delete from shelf**. Editing a Kindle book and **Update Kindle catalogue** write to `metadata.calibre` on the device.
+
+### Sending books
+
+Kindles do not open EPUB files copied over USB, so Kindred converts each EPUB on its way out and stamps the shelf's title, authors, description and cover on it. The shelf keeps the EPUB. PDFs are sent as they are.
+
+Comics (CBZ and CBR) are sent as Kindle files with a cover, in grey, for reading with the Kindle held sideways. Each page is cut between its panels into two or three pieces, sized for the Kindle Scribe's 2480 × 1860 screen, so small lettering can be read without zooming. A double page is shown whole first. Dark pages are lightened, because e-ink has no glow of its own (`MIDDLE` in `server/src/comicFile.js` sets how much). Kindles limit each picture to 128 KB, which would blur a whole page, so a page is made of overlapping strips. Title, writer and the manga reading direction come from the file's `ComicInfo.xml` when it has one. Gaps are filled from Apple Books and Open Library, by the series and number in the file name, and only when their records agree; the Store fills in missing authors and covers the same way. This uses `bsdtar` and `sips`, which come with macOS.
+
+The conversion uses [kindling](https://github.com/open-greek/kindling) (MIT), which is not bundled. Download `kindling-cli` for your system, make it executable, and save it as `tools/kindling-cli` in the Kindred data folder (on a Mac, `~/Library/Application Support/Kindred`). It is also found on your `PATH`, or wherever `KINDRED_KINDLING` points.
+
+### Reading
+
+Every scan also reads the small files the Kindle keeps beside each book (`.sdr` folders): share read, time spent, words, last visit and the dates of highlights. Nothing is written to the Kindle. Percentages show on the Shelf, the Kindle list and each book's page, where you can also set them by hand; the most recent of the two counts. **Reading** adds them up: books in progress with time left at your own pace, days you read, time by week, and finished books (95% or more). The Kindle keeps only a running total per book, so weekly time is the difference between scans and starts with the second one. The history is in `reading.json` in the data folder and stays when a book leaves the Kindle.
 
 ### Book details
 
@@ -45,7 +57,7 @@ Publisher, language and ISBN always come from one edition, and audiobook edition
 
 Details come from Open Library, Apple Books (descriptions, genres, covers) and Wikidata (series). **Settings** (the gear) switches sources on and off, checks that they answer, and holds the Google Books, ISBNdb and Anna's Archive keys. It also sets the folder your books are kept in; changing it moves the shelf's books there, named by title and author. Keys are stored in Kindred's data folder, readable only by your user account, and are never sent back to the browser; `GOOGLE_BOOKS_API_KEY` and `ISBNDB_API_KEY` still work and take precedence.
 
-Each book's page suggests what to read next: the rest of its series, more by the author, and similar books ranked by the uncommon topics they share. These come from Open Library, leave out books you already have, and link to a Store search. **For you** combines them across your whole library. Its first run takes about four seconds a book; answers are then kept for a month in `recommendations.json` in the data folder. **Hide** drops a suggestion for good; Settings lists hidden books and can bring them back.
+Each book's page suggests what to read next: the rest of its series, more by the author, and similar books. What a book is about (zombies, plague, heists) is read from its description as well as its tags, and a suggestion must share at least one such theme, not only a genre; the list of themes is in `packages/provider-open-library/src/themes.js`. These come from Open Library, leave out books you already have, and link to a Store search. **For you** combines them across your whole library. Its first run takes about five seconds a book; answers are then kept for a month in `recommendations.json` in the data folder. **Hide** drops a suggestion for good; Settings lists hidden books and can bring them back.
 
 Store searches (a week), each source's book details (a month) and web covers are kept in `cache/` in the data folder, up to about 400 MB with the oldest dropped first. A saved search says how old it is and offers **Search again**; if the site is down, the last saved answer is shown. Settings can clear all of it.
 
@@ -111,9 +123,9 @@ download EPUB over MTP
 → download and verify the embedded metadata
 ```
 
-## Store (Anna's Archive)
+## Store (LibGen / Anna's Archive)
 
-The Store tab browses Anna's Archive and downloads EPUBs into a local shelf
+The Store tab browses Anna's Archive and downloads EPUBs and CBR/CBZ comics into a local shelf
 under the OS application-data directory. Books are enriched with the free
 metadata providers as soon as they are downloaded, and can be sent to a Kindle
 later from the shelf.
@@ -169,3 +181,7 @@ Suggested channels: `jornais_e_revistas`, `jornaisdiarios_revistas_pt`,
 
 The session file lives in `<data dir>/telegram.session` (0600). Telegram is a
 user-session client, so it can read any channel the logged-in account follows.
+
+Anna's Archive went offline in December 2026. Kindred now treats LibGen
+(`libgen.li/.la/.vg`) as the primary source and keeps Anna's as an optional
+first try when it returns. Downloads are MD5-verified per mirror.

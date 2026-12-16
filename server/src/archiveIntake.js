@@ -13,7 +13,7 @@ function uploadBytes(file) {
 }
 
 export const BOOK_EXTENSIONS = new Set([
-  '.epub', '.mobi', '.azw', '.azw3', '.kfx', '.pdf',
+  '.epub', '.mobi', '.azw', '.azw3', '.kfx', '.pdf', '.cbz', '.cbr',
 ]);
 
 export const ARCHIVE_EXTENSIONS = new Set(['.zip']);

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { cleanLookupTitle } from '@kindred/metadata-core';
 import { politeFetch } from '@kindred/plugin-core';
-import { headingsFor, themeOf, themesIn } from './themes.js';
+import { headingsFor, SUPPORTING, themeOf, themesIn } from './themes.js';
 
 const SEARCH_URL = 'https://openlibrary.org/search.json';
 const FIELDS = 'key,title,author_name,author_key,first_publish_year,cover_i,readinglog_count,ratings_average,ratings_count,subject,series_key,series_name,series_position';
@@ -28,21 +28,26 @@ export function topics(subjects) {
     .map(topic => topic.replace(/(, fiction| in fiction| \(fiction\))$/, '').replace(/^(sci-?fi|science-fiction)$/, 'science fiction').trim())
     .filter(topic => topic.length > 2 && !NOISE.test(topic)));
 }
-const isFiction = subjects => list(subjects).some(subject => /fiction|fantasy|novel|horror|stories|romance|thriller/i.test(subject));
+const isFiction = subjects => list(subjects).some(subject => /(?<!non-?)fiction|fantasy|novel|horror|stories|romance|thriller/i.test(subject));
 const GENRES = ['science fiction', 'fantasy', 'horror', 'romance', 'thriller', 'mystery'];
 const genresOf = subjects => {
   const counts = GENRES.map(genre => list(subjects).filter(subject => subject.toLowerCase().includes(genre)).length);
   return GENRES.filter((_, index) => counts[index] && counts[index] >= Math.max(...counts) / 3);
 };
 // One stray "juvenile" heading is common on books for adults.
+// A novel that was also drawn has a few of these; a comic has many.
+const isComic = subjects => list(subjects).filter(subject => /comic|graphic novel|manga/i.test(subject)).length > list(subjects).length / 5;
 const forChildren = subjects => list(subjects).filter(subject => /juvenile|children's|picture book/i.test(subject)).length;
 
 // Topics as written, plus the themes they belong to, each with how much it counts.
 function about(subjects, described = new Map()) {
   const found = new Map(described);
   for (const topic of topics(subjects)) {
-    found.set(topic, 1);
-    if (themeOf(topic)) found.set(themeOf(topic), 1);
+    const theme = themeOf(topic);
+    // Several headings for one theme ("Astronauts", "Space flight") make it a bigger part of the book.
+    if (theme === SUPPORTING) found.set(theme, 0.5);
+    else if (theme) found.set(theme, Math.min(2, found.get(theme) >= 1 ? found.get(theme) + 0.25 : 1));
+    if (theme !== topic && theme !== SUPPORTING) found.set(topic, 1);
   }
   return found;
 }
@@ -54,17 +59,21 @@ function about(subjects, described = new Map()) {
 export function rankSimilar(subjects, docs, described) {
   const wanted = about(subjects, described);
   const genres = genresOf(subjects);
-  const hasTelling = [...wanted.keys()].some(topic => !BROAD.test(topic));
+  const telling = [...wanted.keys()].filter(topic => !BROAD.test(topic));
+  const solid = telling.filter(topic => wanted.get(topic) >= 1);
+  const needed = solid.length ? solid : telling;
   const themesOf = shared => new Set(shared.map(themeOf).filter(Boolean));
   const found = docs.map(doc => {
     const theirs = about(doc.subject);
     return { doc, shared: [...theirs.keys()].filter(topic => wanted.has(topic)), size: topics(doc.subject).size };
   })
-    // "Both are horror" is no reason when more is known about the book.
-    .filter(({ doc, shared }) => shared.some(topic => !hasTelling || !BROAD.test(topic))
+    // "Both are horror" is no reason when more is known about the book, nor is a passing mention.
+    .filter(({ doc, shared }) => (!needed.length || shared.some(topic => needed.includes(topic)))
+      && shared.length
       && isFiction(doc.subject) === isFiction(subjects)
       // Two books about shipwrecks are not alike if one is a romance.
       && (!genres.length || themesOf(shared).size > 1 || genresOf(doc.subject).some(genre => genres.includes(genre)))
+      && isComic(doc.subject) === isComic(subjects)
       && (forChildren(subjects) > 1 || !forChildren(doc.subject)));
   const frequency = {};
   for (const { shared } of found) for (const topic of shared) frequency[topic] = (frequency[topic] || 0) + 1;
@@ -108,18 +117,21 @@ export function createRecommender(options = {}) {
   const keyOf = item => JSON.stringify([RANKING, item.title, item.authors, item.tags, [...themesIn(item.description)]]);
   const isKnown = item => Date.now() - (saved.get(keyOf(item))?.at || 0) < MONTH;
 
+  async function getJson(url) {
+    const response = await transport(url, { headers: { Accept: 'application/json', 'User-Agent': options.application || 'Kindred' }, timeoutMs: 15000 });
+    if (!response.ok) throw new Error(response.status === 429 ? 'Open Library is busy. Try again in a minute.' : `Open Library did not answer (status ${response.status}).`);
+    return response.json();
+  }
+
   async function ask(q, limit, sort) {
     const url = new URL(SEARCH_URL);
     url.search = new URLSearchParams({ q, limit: String(limit), fields: FIELDS, ...(sort ? { sort } : {}) });
-    const response = await transport(url, { headers: { Accept: 'application/json', 'User-Agent': options.application || 'Kindred' }, timeoutMs: 15000 });
-    if (!response.ok) throw new Error(response.status === 429 ? 'Open Library is busy. Try again in a minute.' : `Open Library did not answer (status ${response.status}).`);
-    return (await response.json()).docs || [];
+    return (await getJson(url)).docs || [];
   }
 
   // Search results leave the description out.
   async function describe(key) {
-    const response = await transport(new URL(`${key}.json`, SEARCH_URL), { headers: { Accept: 'application/json', 'User-Agent': options.application || 'Kindred' }, timeoutMs: 15000 });
-    const { description } = response.ok ? await response.json() : {};
+    const { description } = await getJson(new URL(`${key}.json`, SEARCH_URL));
     return description?.value || description || '';
   }
 
@@ -130,13 +142,14 @@ export function createRecommender(options = {}) {
       .filter(doc => titleKey(doc.title) === titleKey(title));
     const work = records[0];
     // Records of one book are often split, each with part of the headings.
-    const subjects = [...list(item.tags), ...records.filter(doc => doc.author_key?.[0] === work.author_key?.[0]).flatMap(doc => list(doc.subject))];
+    const subjects = [...new Set([...list(item.tags), ...records.filter(doc => doc.author_key?.[0] === work.author_key?.[0]).flatMap(doc => list(doc.subject))])];
 
     const seriesKey = records.find(doc => doc.series_key?.length)?.series_key[0];
     const author = work?.author_key?.[0] ? `author_key:${work.author_key[0]}` : authors.length ? `author:${quoted(authors[0])}` : '';
     const wanted = topics(subjects);
     const described = themesIn(item.description || (work && await describe(work.key)));
-    const themes = new Set([...described.keys(), ...[...wanted].map(themeOf).filter(Boolean)]);
+    const main = [...described.keys()].filter(theme => described.get(theme) === 1);
+    const themes = new Set([...(main.length ? main : described.keys()), ...[...wanted].map(themeOf).filter(theme => theme && theme !== SUPPORTING)]);
     const telling = [...wanted, ...themes].filter(topic => !BROAD.test(topic));
     const useful = telling.length ? telling : [...wanted];
     const headings = [...new Set([...headingsFor([...themes]), ...subjects.filter(subject => [...topics(subject)].some(topic => useful.includes(topic)))])].slice(0, 30);
@@ -148,7 +161,7 @@ export function createRecommender(options = {}) {
       seriesKey ? ask(`series_key:${seriesKey}`, 50) : [],
       author ? ask(`${author} language:eng`, 40, 'readinglog').then(docs => (docs.length ? docs : ask(author, 40, 'readinglog'))) : [],
       // ponytail: English only, as Open Library's headings are; a book's own language is too often wrong to filter by.
-      headings.length ? ask(`${either(headings)} ${genres.length && themes.size < 2 ? `${either(genres)} ` : ''}language:eng readinglog_count:[40 TO *]`, 100) : [],
+      headings.length ? ask(`${either(headings)} ${genres.length && themes.size < 2 ? `${either(genres)} ` : ''}language:eng readinglog_count:[15 TO *]`, 200) : [],
     ]);
     return { title, authors: authors.length ? authors : list(work?.author_name), found: Boolean(work), seriesKey, genre: telling.length ? '' : useful.slice(0, 2).join(' and '), series: series.map(slim),
       similar: rankSimilar(subjects, like, described).slice(0, 50).map(({ doc, shared }) => ({ doc: slim(doc), shared: shared.slice(0, 2) })),
@@ -205,6 +218,7 @@ export function createRecommender(options = {}) {
     };
     const writers = new Set(authors.map(surname));
     for (const { doc, shared } of similar) {
+      if (!/[a-z]/i.test(doc.title)) continue; // listed under its original Japanese or Russian title
       if (result.similar.books.length === 12) break;
       const names = list(doc.author_name).map(surname);
       if (Number.parseFloat(doc.series_position?.[0]) > 1) continue; // nobody starts at book five

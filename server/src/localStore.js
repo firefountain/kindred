@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { readEpub, writeEpub, verifyEpubMetadata } from '@kindred/epub-core';
 import { enrichLibraryItem, plainText } from './enrichment.js';
+import { comicFormat, readComic } from './comicFile.js';
 
 const SHELF_ID = 'lib_local';
 
@@ -22,8 +23,10 @@ function safeName(value = 'book.epub', extension = '.epub') {
   return base.toLowerCase().endsWith(extension) ? base : `${base}${extension}`;
 }
 
+const extensionOf = item => (['PDF', 'CBZ', 'CBR'].includes(item.format) ? `.${item.format.toLowerCase()}` : '.epub');
+
 // A name people can read in Finder. Kept short enough for any disk.
-function shelfName(item) {
+export function shelfName(item) {
   const name = [item.title || 'Untitled', item.authors?.[0]].filter(Boolean).join(' - ')
     .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '');
   return (name.slice(0, 80).toWellFormed().replace(/[. ]+$/, '') || 'Untitled');
@@ -31,7 +34,7 @@ function shelfName(item) {
 
 // Never an existing file: the folder may hold things that are not Kindred's.
 function freePath(directory, item) {
-  const extension = item.format === 'PDF' ? '.pdf' : '.epub';
+  const extension = extensionOf(item);
   for (let copy = 1; ; copy += 1) {
     const candidate = path.join(directory, `${shelfName(item)}${copy > 1 ? ` ${copy}` : ''}${extension}`);
     if (!fs.existsSync(candidate)) return candidate;
@@ -122,7 +125,7 @@ export function createLocalStore(store, options = {}) {
   }
 
   function bookPath(item) {
-    return item.path || path.join(defaultDir, `${item.id}.${item.format === 'PDF' ? 'pdf' : 'epub'}`);
+    return item.path || path.join(defaultDir, `${item.id}${extensionOf(item)}`);
   }
 
   function coverPath(item) {
@@ -154,8 +157,21 @@ export function createLocalStore(store, options = {}) {
 
     usableFolder(booksDir());
 
-    const isPdf = String(input.format || '').toUpperCase() === 'PDF';
-    const embedded = isPdf ? { metadata: {} } : readEpub(buffer);
+    const isComic = input.type === 'comic';
+    const format = isComic ? comicFormat(buffer) : String(input.format || '').toUpperCase() === 'PDF' ? 'PDF' : 'EPUB';
+    const isEpub = format === 'EPUB';
+    const embedded = isComic ? await readComic(buffer, input.fileName, input.searchResult) : isEpub ? readEpub(buffer) : { metadata: {} };
+    if (isComic && options.describeComic) {
+      const own = embedded.metadata;
+      const found = await options.describeComic(embedded.named ? own.title : input.searchResult?.title || input.fileName, own.authors).catch(() => null);
+      if (found) {
+        // The file's own details come first; the catalogue fills the gaps.
+        if (!embedded.named && found.authors.length) own.authors = found.authors;
+        const fill = { authors: found.authors, description: found.description, subjects: found.tags, ...(!own.series && { series: found.series, seriesIndex: found.seriesIndex }) };
+        for (const [key, value] of Object.entries(fill)) if (!(Array.isArray(own[key]) ? own[key].length : own[key]) && value != null) own[key] = value;
+        if (!embedded.named) own.title = found.title || own.title;
+      }
+    }
     const now = new Date().toISOString();
     let item = {
       id: input.md5 || sourceSha256.slice(0, 24),
@@ -173,8 +189,9 @@ export function createLocalStore(store, options = {}) {
       seriesIndex: embedded.metadata.seriesIndex ?? null,
       tags: input.tags?.length ? normalizeList(input.tags) : normalizeList(embedded.metadata.subjects),
       collections: [],
-      format: isPdf ? 'PDF' : 'EPUB',
-      fileName: safeName(input.fileName, isPdf ? '.pdf' : '.epub'),
+      format,
+      fileName: safeName(input.fileName, extensionOf({ format })),
+      ...(embedded.rightToLeft && { rightToLeft: true }),
       size: buffer.byteLength,
       source: input.source || 'annas-archive',
       sourceUrl: input.sourceUrl || '',
@@ -185,7 +202,7 @@ export function createLocalStore(store, options = {}) {
       metadataSource: {},
     };
 
-    if (item.type === 'book' && !isPdf) {
+    if (item.type === 'book' && isEpub) {
       try { item = await enrichLibraryItem(item); }
       catch (error) { item.inspectionWarning = error.message; }
     }
@@ -196,8 +213,8 @@ export function createLocalStore(store, options = {}) {
     // From here on nothing waits, so the folder cannot change underneath.
     const tempPath = path.join(booksDir(), `.${crypto.randomUUID()}.tmp`);
     fs.writeFileSync(tempPath, buffer, { flag: 'wx' });
-    let writeback = { attempted: !isPdf, verified: false };
-    if (!isPdf) try {
+    let writeback = { attempted: isEpub, verified: false };
+    if (isEpub) try {
       const patch = {
         title: item.title,
         authors: item.authors,
@@ -231,7 +248,7 @@ export function createLocalStore(store, options = {}) {
       const coverFile = path.join(coversDir, `${item.id}.${extension}`);
       fs.writeFileSync(coverFile, embeddedCover);
       item.coverUrl = publicPath(coverFile);
-      item.metadataSource.coverUrl = item.metadataSource.coverUrl || 'embedded EPUB';
+      item.metadataSource.coverUrl = item.metadataSource.coverUrl || (isComic ? 'embedded' : 'embedded EPUB');
     }
 
     item.path = freePath(booksDir(), item);

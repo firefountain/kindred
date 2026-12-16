@@ -1,5 +1,6 @@
 import Mtp from 'webmtp';
 import { resolveKindleItems } from './kindleResolver.js';
+import { readSidecars, SIDECAR } from './kindleSidecar.js';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 
@@ -273,6 +274,33 @@ function logicalKey(title) {
   return title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
+// What the Kindle knows about your reading, one entry per .sdr folder.
+async function readReading(mtp, byHandle, report) {
+  const folders = new Map();
+  for (const info of byHandle.values()) {
+    const folder = byHandle.get(info.parentHandle);
+    if (info.isFolder || info.size > 4 * 1024 * 1024 || !SIDECAR.test(info.filename) || !/\.sdr$/i.test(folder?.filename || '')) continue;
+    folders.set(folder, [...(folders.get(folder) || []), info]);
+  }
+  const reading = [];
+  let current = 0;
+  for (const [folder, files] of folders) {
+    current += 1;
+    report('reading progress', current, folders.size);
+    const contents = [];
+    for (const { handle } of files.sort((a, b) => a.modifiedDate.localeCompare(b.modifiedDate))) {
+      try { contents.push(await getObjectBytes(mtp, handle)); }
+      catch (error) {
+        console.warn(`Unable to read reading progress: ${error.message}`);
+        if (mtp[TIMED_OUT]) return reading; // the connection is gone; keep the rest of the scan
+      }
+    }
+    const found = readSidecars(contents);
+    if (found) reading.push({ path: buildPath(folder, byHandle).replace(/^\/documents\/?/i, ''), ...found });
+  }
+  return reading;
+}
+
 export async function scanKindleMtp({ onProgress, Mtp: MtpClass = Mtp } = {}) {
   const mtp = new MtpClass(VENDOR_ID, PRODUCT_ID);
   const startedAt = Date.now();
@@ -375,6 +403,7 @@ export async function scanKindleMtp({ onProgress, Mtp: MtpClass = Mtp } = {}) {
     }
 
     const items = resolveKindleItems(byHandle, buildPath, calibreMetadata);
+    const reading = await readReading(mtp, byHandle, report);
 
     const identity = detectKindleIdentity();
 
@@ -396,6 +425,7 @@ export async function scanKindleMtp({ onProgress, Mtp: MtpClass = Mtp } = {}) {
         calibreDeviceName: String(driveInfo.device_name || ''),
       },
       items,
+      reading,
       books: items.filter(item => item.type === 'book'),
       calibre: {
         entries: calibreMetadata,
@@ -929,11 +959,25 @@ async function findDocumentByPath(mtp, relativePath) {
   return current || null;
 }
 
-// Deletes one book file from the Kindle. MTP handles are not guaranteed to
+// Empties a folder before deleting it; not every device does that by itself.
+async function deleteFolder(mtp, folder) {
+  for (const handle of await getHandles(mtp, folder.handle, folder.storageId)) {
+    // The Kindle's own cache for an opened comic holds an entry it lists but describes
+    // with an empty answer. It can still be deleted, and if not, goes with the folder.
+    const info = await getObjectInfo(mtp, handle).catch(error => { if (error instanceof RangeError) return null; throw error; });
+    if (!info) await deleteObject(mtp, handle).catch(error => { if (mtp[TIMED_OUT]) throw error; });
+    else if (info.isFolder) await deleteFolder(mtp, info);
+    else await deleteObject(mtp, handle);
+  }
+  await deleteObject(mtp, folder.handle);
+}
+
+// Deletes one book from the Kindle. MTP handles are not guaranteed to
 // survive a reconnect, so the scanned handle is only trusted when it still
 // names the same file; otherwise the file is located again by its path.
-// Folders (Amazon .sdr packages) are refused so a delete can never recurse
-// into reading notes or other books.
+// The Kindle keeps a "<book>.sdr" folder of notes beside each book. It goes
+// with the book, or it would stay behind and look like one. It can also be
+// deleted by itself. No other folder is ever deleted.
 export async function deleteBookFromKindle({ handle, fileName, relativePath, Mtp: MtpClass = Mtp } = {}) {
   if (!fileName) throw new Error('A file name is required to delete a book from the Kindle');
   const mtp = await openMtpSession(MtpClass, 'MTP open session for delete');
@@ -947,8 +991,20 @@ export async function deleteBookFromKindle({ handle, fileName, relativePath, Mtp
       error.code = 'NOT_FOUND';
       throw error;
     }
-    if (target.isFolder) throw new Error(`"${fileName}" is a folder on the Kindle; Kindred only removes book files`);
-    await deleteObject(mtp, target.handle);
+    const isNotes = info => info.isFolder && /\.sdr$/i.test(info.filename);
+    const stem = info => info.filename.replace(/\.[^.]+$/, '').toLowerCase();
+    if (target.isFolder && !isNotes(target)) throw new Error(`"${fileName}" is a folder on the Kindle; Kindred only removes books`);
+    const beside = [];
+    for (const child of await getHandles(mtp, target.parentHandle || ROOT_PARENT, target.storageId)) {
+      const info = child === target.handle ? null : await getObjectInfo(mtp, child).catch(() => null);
+      if (info && stem(info) === stem(target)) beside.push(info);
+    }
+    const otherBook = beside.some(info => !info.isFolder && BOOK_EXTENSIONS.has(extension(info.filename)));
+    if (isNotes(target) && otherBook) throw new Error(`"${fileName}" belongs to a book that is on the Kindle. Scan again, then delete that book.`);
+    // The book first: if the cable comes out now, only notes are left.
+    if (isNotes(target)) await deleteFolder(mtp, target);
+    else await deleteObject(mtp, target.handle);
+    if (!otherBook) for (const notes of beside.filter(isNotes)) await deleteFolder(mtp, notes);
     const stillThere = await getObjectInfo(mtp, target.handle).catch(() => null);
     return { deleted: true, verified: !stillThere, handle: target.handle, filename: target.filename };
   } finally {

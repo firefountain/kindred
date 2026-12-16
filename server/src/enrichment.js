@@ -152,7 +152,7 @@ export async function searchMetadataForItem(item) {
 }
 
 export async function enrichLibraryItem(item) {
-  if (item.type !== 'book') return item;
+  if (!['book', 'comic'].includes(item.type)) return item;
   const result = await searchMetadataForItem(item);
   const candidates = result.items.filter(match => match.score >= 55).slice(0, 8);
   if (!candidates.length) return item;

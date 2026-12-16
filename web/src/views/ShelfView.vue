@@ -1,6 +1,8 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { KBookCover, KButton, KEmptyState, KPairMark } from '@kindred/ui';
+import ReadingBar from '../components/ReadingBar.vue';
+import { useReading } from '../composables/useReading.js';
 import { authorsLine, isMissingDetails, isOnKindle, plural } from '../library/books.js';
 
 const props = defineProps({
@@ -18,8 +20,9 @@ const props = defineProps({
   enriching: Boolean,
   enrichmentJob: { type: Object, default: null },
 });
-const emit = defineEmits(['open', 'update:picked', 'send', 'add', 'import-goodreads', 'fill', 'recheck', 'store']);
+const emit = defineEmits(['open', 'update:picked', 'send', 'delete', 'add', 'import-goodreads', 'fill', 'recheck', 'store']);
 
+const { progressOf } = useReading();
 const addInput = ref(null);
 const goodreadsInput = ref(null);
 const filter = ref('all');
@@ -30,6 +33,7 @@ const filters = [
 ];
 const kinds = [
   { id: 'book', label: 'Books' },
+  { id: 'comic', label: 'Comics' },
   { id: 'periodical', label: 'Periodicals' },
   { id: 'document', label: 'Documents' },
 ];
@@ -69,7 +73,7 @@ function where(item) {
           <button v-for="entry in filters" :key="entry.id" type="button" class="filter" :aria-pressed="filter === entry.id" @click="filter = entry.id">{{ entry.label }} {{ items.filter(inKind).filter(entry.test).length }}</button>
         </div>
         <div class="actions">
-          <input ref="addInput" type="file" accept=".epub,.zip" multiple hidden @change="emit('add', $event)">
+          <input ref="addInput" type="file" accept=".epub,.zip,.cbz,.cbr" multiple hidden @change="emit('add', $event)">
           <input ref="goodreadsInput" type="file" accept=".csv,text/csv" hidden @change="emit('import-goodreads', $event)">
           <KButton variant="ghost" :working="importing" @click="goodreadsInput.click()">{{ importing ? 'Importing' : 'Import from Goodreads' }}</KButton>
           <KButton variant="ghost" :disabled="enriching || !items.length" @click="emit('recheck')">Recheck details</KButton>
@@ -78,10 +82,10 @@ function where(item) {
         </div>
       </div>
 
-      <KEmptyState v-if="!items.length" title="Your shelf is empty" description="Add EPUB files, or a ZIP of them. You can also find books in the Store.">
+      <KEmptyState v-if="!items.length" title="Your shelf is empty" description="Add EPUB books, CBZ or CBR comics, or a ZIP of them. You can also find books in the Store.">
         <template #actions><KButton variant="primary" @click="addInput.click()">Add books</KButton><KButton @click="emit('store')">Go to Store</KButton></template>
       </KEmptyState>
-      <KEmptyState v-else-if="!shown.length" :title="`No ${kindLabel} here`" :description="searching ? 'Nothing matches that search.' : (kind === 'periodical' ? 'Newspapers and magazines you add land here.' : 'Nothing in this category yet.')" />
+      <KEmptyState v-else-if="!shown.length" :title="`No ${kindLabel} here`" :description="searching ? 'Nothing matches that search.' : (kind === 'periodical' ? 'Newspapers and magazines you add land here.' : kind === 'comic' ? 'Add CBZ or CBR files with Add books.' : 'Nothing in this category yet.')" />
       <ul v-else class="shelf">
         <li v-for="item in shown" :key="item.id" :class="{ picked: picked.includes(item.id) }">
           <button
@@ -94,6 +98,7 @@ function where(item) {
             <button type="button" class="title-link k-book-title" @click="emit('open', item)"><span>{{ item.title }}</span></button>
             <p class="k-muted">{{ authorsLine(item) || 'No author yet' }}</p>
             <p class="where"><KPairMark shelf :kindle="isOnKindle(item)" :working="item.id === sendingId || picked.includes(item.id)" :failed="item.id === failedId" /> {{ where(item) }}</p>
+            <ReadingBar v-if="progressOf(item)?.percent" class="read" :percent="progressOf(item).percent" />
           </div>
         </li>
       </ul>
@@ -116,17 +121,18 @@ function where(item) {
         <div class="actions">
           <KButton variant="primary" :working="sending" @click="emit('send')">{{ sending ? 'Copying' : `Send ${plural(pickedBooks.length, 'book')}` }}</KButton>
           <KButton v-if="!sending" variant="ghost" @click="emit('update:picked', [])">Put back</KButton>
+          <KButton v-if="!sending" variant="danger" @click="emit('delete')">Delete from shelf</KButton>
         </div>
       </template>
-      <div v-else><strong class="dock-line">Nothing to send</strong><p class="k-muted">Pick a cover to pull that book off the shelf.</p></div>
+      <div v-else><strong class="dock-line">Nothing to send</strong><p class="k-muted">Pick covers to send those books, or to delete them.</p></div>
     </aside>
   </div>
 </template>
 
 <style scoped>
-.kinds { display: inline-flex; gap: 4px; padding: 3px; border: 1px solid var(--k-line, #d7d9d2); border-radius: 999px; }
+.kinds { max-width: 100%; overflow-x: auto; display: inline-flex; gap: 4px; padding: 3px; border: 1px solid var(--k-line, #d7d9d2); border-radius: 999px; }
 .kind { border: 0; background: none; border-radius: 999px; padding: 5px 12px; font-size: 13px; font-weight: 600; }
-.kind[aria-selected="true"] { background: var(--k-ink, #20211f); color: var(--k-on-mark, #fff); }
+.kind[aria-selected="true"] { background: var(--k-ink); color: var(--k-screen); }
 .kind span { opacity: .65; }
 .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(164px, 50%), 1fr)); row-gap: 28px; margin: 24px -12px 0; }
 .shelf li { display: flex; flex-direction: column; min-width: 0; }
@@ -141,6 +147,7 @@ function where(item) {
 .title-link:hover { text-decoration: underline; text-underline-offset: 4px; }
 .picked .title-link span { background: var(--k-mark); color: var(--k-on-mark); }
 .caption .where { display: flex; align-items: center; gap: 7px; margin-top: 7px; }
+.caption .read { margin-top: 7px; }
 .device { width: 100%; max-width: 300px; padding: 14px 14px 14px 38px; border: 2px solid var(--k-ink); border-radius: var(--k-radius-device); background: var(--k-paper); }
 /* The drawn screen stays e-paper grey in the dark theme too. */
 .device-screen { min-height: 260px; padding: 12px; background: #dfe1dc; color: #161917; --k-ink: #161917; --k-mid: #565c55; --k-paper: #f3f4f1; }

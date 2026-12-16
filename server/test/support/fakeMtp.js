@@ -56,8 +56,14 @@ export function createFakeKindle({ files = {} } = {}) {
   };
   const documents = add('documents', ROOT, { folder: true });
   for (const [name, content] of Object.entries(files)) {
-    const [dir, base] = name.includes('/') ? name.split('/') : [null, name];
-    add(base, dir === 'documents' ? documents : ROOT, { bytes: new TextEncoder().encode(content) });
+    const parts = name.split('/');
+    const base = parts.pop();
+    let parent = ROOT;
+    for (const part of parts) {
+      const folder = [...device.objects.values()].find(o => o.folder && o.name === part && o.parent === parent);
+      parent = folder ? folder.handle : add(part, parent, { folder: true });
+    }
+    add(base, parent, { bytes: new TextEncoder().encode(content) });
   }
   device.documents = documents;
   device.rootFiles = name => [...device.objects.values()].filter(o => o.parent === ROOT && !o.folder && o.name === name);
@@ -130,7 +136,7 @@ export function createFakeKindle({ files = {} } = {}) {
         case 'GetObjectInfo': {
           const object = device.objects.get(params[0]);
           if (!object) return this.respond(tx, 'Invalid_ObjectHandle');
-          this.data(tx, objectInfo(object));
+          this.data(tx, object.name === 'nameless' ? new Uint8Array(0) : objectInfo(object)); // a Scribe does this for a cache entry
           return this.respond(tx);
         }
         case 'GetObject': {

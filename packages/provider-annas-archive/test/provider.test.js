@@ -236,5 +236,28 @@ test('author names keep their commas and lose dates and repeats', () => {
   const authors = text => parseAnnasResults(`<a href="/md5/${'a'.repeat(32)}">Title</a><a href="/search?q=x"><span class="icon-[mdi--user-edit]"></span> ${text}</a>`, 'https://aa.test')[0].authors;
   assert.deepEqual(authors('Wells, H. G. (Herbert George), 1866-1946; Mac Adam, Alfred J.'), ['Wells, H. G.', 'Mac Adam, Alfred J.']);
   assert.deepEqual(authors('H. G. Wells [Wells, H. G.]'), ['H. G. Wells']);
+  assert.deepEqual(authors('Garth Ennis, Jacen Burrows (artist, cover), Juanmar (colorist)'), ['Garth Ennis', 'Jacen Burrows', 'Juanmar']);
+  assert.deepEqual(authors('Le Guin, Ursula K.'), ['Le Guin, Ursula K.']);
   assert.deepEqual(parseAnnasResults(`<a href="/md5/${'b'.repeat(32)}">Title</a>`, 'https://aa.test')[0].authors, []);
+});
+
+test('search asks for the chosen kind, and a comic keeps its own extension', async () => {
+  const dir = tempDir();
+  const buffer = bytes('comic');
+  const md5 = crypto.createHash('md5').update(buffer).digest('hex');
+  const asked = [];
+  const row = (id, title, format) => `<a href="/md5/${id}">${title}</a><div>${format} · 2.0MB · 1911</div>`;
+  const html = row(md5, 'Little Nemo 1911.cbr', 'CBR') + row('2'.repeat(32), 'Little Nemo', 'EPUB') + row('3'.repeat(32), 'Nemo', 'PDF');
+  const provider = makeProvider({ dir, fetchImpl: providerFetch({
+    'GET aa.test/': () => response(200, '<title>Anna’s Archive</title>'),
+    'POST aa.test/account/': () => response(200, 'ok'),
+    'GET aa.test/search': url => { asked.push(new URL(String(url)).searchParams.getAll('ext')); return response(200, html); },
+    'GET aa.test/dyn/api/fast_download.json': () => response(200, { download_url: 'https://cdn.test/file' }),
+    'GET cdn.test/file': () => response(200, buffer),
+  }) });
+  const formats = async kind => (await provider.search('nemo', { kind })).results.map(result => result.format);
+  assert.deepEqual([await formats('all'), await formats('books'), await formats('comics')], [['cbr', 'epub'], ['epub'], ['cbr']]);
+  assert.deepEqual(asked, [['epub', 'cbr', 'cbz'], ['epub'], ['cbr', 'cbz']]);
+  assert.equal((await provider.download(md5)).filename, 'Little Nemo 1911.cbr');
+  await assert.rejects(() => provider.download(md5, { size: 2 ** 31 }), /over 1 GB/);
 });

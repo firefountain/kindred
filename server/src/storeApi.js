@@ -7,7 +7,8 @@ import { createPublicationsProvider } from '@kindred/provider-publications';
 import { readConfig, writeConfig, readSession, createTelegramClient, scanChannels, downloadPdf, normalizeChannel } from '@kindred/source-telegram';
 import { createDiskCache } from './diskCache.js';
 import { createLocalStore } from './localStore.js';
-import { prepareReviewedBook } from './importPreparation.js';
+import { COMIC_EXTENSIONS } from './comicFile.js';
+import { createKindleConverter } from './kindleFormat.js';
 import { uploadBookToKindle } from './kindleMtp.js';
 
 const MAX_COVER_BYTES = 8 * 1024 * 1024;
@@ -49,6 +50,8 @@ export function createStoreRouter(options = {}) {
   const publications = options.publications || createPublicationsProvider();
   const lock = options.lock || (task => task());
   const upload = options.upload || uploadBookToKindle;
+  const toKindle = options.toKindle || createKindleConverter(dataDir, { fetchImage });
+  const comics = options.comics || { fill: async (_query, results) => results };
   const jobs = new Map();
   const searches = options.searches || createDiskCache(path.join(dataDir, 'cache', 'searches'));
   let provider = null;
@@ -111,20 +114,22 @@ export function createStoreRouter(options = {}) {
     const query = String(req.query.q || '').trim();
     if (!query) return res.status(400).json({ error: 'q is required' });
     const page = Math.max(1, Number(req.query.page) || 1);
-    const key = `${query.toLowerCase().replace(/\s+/g, ' ')}:${page}`;
+    const kind = ['books', 'comics'].includes(req.query.kind) ? req.query.kind : 'all';
+    const key = `${query.toLowerCase().replace(/\s+/g, ' ')}:${page}:${kind}:4`; // raise the number when results change shape, so saved ones are asked again
     const kept = searches.get(key);
     const saved = kept && { ...kept.value, savedAt: new Date(kept.at).toISOString() };
     const fresh = req.query.fresh === '1';
     // The backup source knows fewer books, so its answer is not kept as long.
+    const detailed = async found => ({ ...found, results: await comics.fill(query, found.results || []) });
     const lifetime = kept?.value.source === 'annas-archive' ? 7 * DAY : DAY;
-    if (saved && !fresh && Date.now() - kept.at < lifetime) return res.json(saved);
+    if (saved && !fresh && Date.now() - kept.at < lifetime) return res.json(await detailed(saved));
     try {
-      const result = await getProvider().search(query, { page, fresh });
+      const result = await getProvider().search(query, { page, fresh, kind });
       if (result.results?.length) searches.set(key, result);
-      return res.json(result);
+      return res.json(await detailed(result));
     } catch (error) {
       // An old answer is better than none while the site is down.
-      return saved ? res.json({ ...saved, stale: true }) : res.status(502).json({ error: error.message });
+      return saved ? res.json({ ...await detailed(saved), stale: true }) : res.status(502).json({ error: error.message });
     }
   });
 
@@ -165,6 +170,7 @@ export function createStoreRouter(options = {}) {
           buffer: downloaded.buffer,
           md5: downloaded.md5,
           fileName: downloaded.filename,
+          type: COMIC_EXTENSIONS.has(path.extname(downloaded.filename).toLowerCase()) ? 'comic' : 'book',
           sourceUrl: cached?.sourceUrl || '',
           searchResult: cached,
         });
@@ -306,13 +312,10 @@ export function createStoreRouter(options = {}) {
     const found = local.readBookFile(req.params.id);
     if (!found) return res.status(404).json({ error: 'Local book not found' });
     try {
-      const prepared = prepareReviewedBook(
-        { buffer: found.buffer, fileName: found.item.fileName, extension: '.epub' },
-        found.item,
-      );
-      const result = await lock(() => upload({ filename: prepared.fileName, bytes: new Uint8Array(prepared.uploadBuffer) }));
+      const file = await toKindle({ fileName: found.item.fileName, bytes: found.buffer, item: found.item });
+      const result = await lock(() => upload({ filename: file.filename, bytes: new Uint8Array(file.bytes) }));
       const item = store.updateItem(local.shelfId, found.item.id, {
-        sync: { status: 'sent', at: new Date().toISOString(), verified: Boolean(result.verified) },
+        sync: { status: 'sent', at: new Date().toISOString(), verified: Boolean(result.verified), filename: result.filename },
       });
       return res.json({ result, item });
     } catch (error) {

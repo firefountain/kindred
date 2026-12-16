@@ -3,6 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { themesIn } from '../src/themes.js';
 import { combine, createLibraryRecommender, createRecommender, rankSimilar, topics } from '../src/recommend.js';
 
 const doc = (title, author, subject, extra = {}) => ({ key: `/works/${title}`, title, author_name: [author], author_key: [`key ${author}`], subject, ratings_average: 4, ratings_count: 50, ...extra });
@@ -13,13 +14,41 @@ test('topics drop headings that say nothing', () => {
     ['science fiction', 'hard science fiction', 'zombies', 'hackers']);
 });
 
-test('a rare shared topic beats a common one; other genres, textbooks and children\'s books are out', () => {
+test('only books sharing a telling topic count, when there is one; other genres, textbooks and children\'s books are out', () => {
   const ranked = rankSimilar([SF, 'Hackers'], [
     doc('Space', 'A', [SF]), doc('Space 2', 'B', [SF]), doc('Snow Crash', 'C', [SF, 'Hackers']),
     doc('Hacking for Work', 'D', ['Hackers']), doc('Love Hack', 'E', ['Fiction, romance, general', 'Hackers']), doc('Kid Hacker', 'F', [SF, 'Hackers', 'Juvenile fiction']),
   ]);
-  assert.deepEqual(ranked.map(entry => entry.doc.title), ['Snow Crash', 'Space', 'Space 2']);
-  assert.equal(ranked[0].shared[0], 'hackers');
+  assert.deepEqual(ranked.map(entry => entry.doc.title), ['Snow Crash']);
+  assert.deepEqual(rankSimilar([SF], [doc('Space', 'A', [SF])]).map(entry => entry.doc.title), ['Space']);
+  assert.equal(ranked[0].shared[0], 'cyberpunk'); // the theme hackers belong to
+});
+
+test('a description says what thin tags do not', async () => {
+  const description = 'A father crosses a post-apocalyptic zombie landscape to find his son.';
+  assert.deepEqual([...themesIn(description)], [['zombies', 1], ['post-apocalyptic', 1]]);
+  assert.equal(themesIn(`${'A con artist and his band of thieves. '.repeat(8)} Built by aliens.`).get('first contact'), 0.5);
+
+  const HORROR = 'Fiction, horror';
+  const ranked = rankSimilar(['Horror'], [
+    doc('Any horror', 'A', [HORROR]), doc('Feed', 'B', [HORROR, 'Zombies']), doc('Both', 'C', [HORROR, 'Zombies', 'End of the world']), doc('Drawn', 'D', [HORROR, 'Zombies', 'Comic books, strips']),
+  ], themesIn(description));
+  assert.deepEqual(ranked.map(entry => entry.doc.title), ['Both', 'Feed']);
+  assert.deepEqual(ranked[0].shared.slice(0, 2).sort(), ['post-apocalyptic', 'zombies']);
+
+  const asked = [];
+  const recommend = createRecommender({ spacingMs: 0, fetch: async url => { asked.push(url.searchParams.get('q') || ''); return { ok: true, json: async () => ({ docs: [] }) }; } });
+  await recommend({ title: 'The Rising', authors: ['Brian Keene'], tags: ['Horror'], description });
+  assert.ok(asked.some(q => q.includes('subject:"zombies"') && q.includes('subject:"end of the world"')));
+});
+
+test('a passing mention is not a reason, and non-fiction gets non-fiction', () => {
+  const thieves = rankSimilar(['Fiction, fantasy, general', 'Swindlers and swindling'], [
+    doc('Heist', 'A', ['Fantasy fiction', 'Thieves']), doc('Contact', 'B', ['Fantasy fiction', 'Human-alien encounters']),
+  ], new Map([['first contact', 0.5]]));
+  assert.deepEqual(thieves.map(entry => entry.doc.title), ['Heist']);
+  const ai = rankSimilar(['Science', 'nyt:nonfiction=2024-04-21', 'Artificial intelligence'], [doc('Guide', 'A', ['Artificial intelligence']), doc('Novel', 'B', [SF, 'Artificial intelligence'])]);
+  assert.deepEqual(ai.map(entry => entry.doc.title), ['Guide']);
 });
 
 test('puts the next book first, leaves out owned books and bundles, and remembers the answer', async () => {
@@ -28,7 +57,7 @@ test('puts the next book first, leaves out owned books and bundles, and remember
   let calls = 0;
   const recommend = createRecommender({ spacingMs: 0, fetch: async url => {
     calls += 1;
-    const q = url.searchParams.get('q');
+    const q = url.searchParams.get('q') || ''; // empty when asking for the description
     const docs = q.startsWith('title:') ? [series[1]] : q.startsWith('series_key') ? series
       : q.startsWith('author_key') ? [...series, doc('Idoru', 'William Gibson', []), doc('Sprawl Boxed Set', 'William Gibson', []), doc('Anthology', 'Someone Else', [])]
         : [doc('Book Five', 'James Corey', [SF, 'Hackers'], { series_key: ['S2'], series_position: ['5'] }), doc('Snow Crash', 'Neal Stephenson', [SF, 'Hackers']), doc('Another', 'Neal Stephenson', [SF, 'Hackers']), doc('Owned One', 'Pat Cadigan', [SF, 'Hackers'])];
@@ -77,7 +106,7 @@ test('a library is looked up in the background and survives a restart', async t 
   const cacheFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kindred-rec-')), 'recommendations.json');
   t.after(() => fs.rmSync(path.dirname(cacheFile), { recursive: true, force: true }));
   let calls = 0;
-  const options = { cacheFile, spacingMs: 0, fetch: async url => { calls += 1; return { ok: true, json: async () => ({ docs: url.searchParams.get('q').startsWith('title:') ? [doc('Neuromancer', 'William Gibson', [SF, 'Hackers'])] : [doc('Snow Crash', 'Neal Stephenson', [SF, 'Hackers'])] }) }; } };
+  const options = { cacheFile, spacingMs: 0, fetch: async url => { calls += 1; return { ok: true, json: async () => ({ docs: url.searchParams.get('q')?.startsWith('title:') ? [doc('Neuromancer', 'William Gibson', [SF, 'Hackers'])] : [doc('Snow Crash', 'Neal Stephenson', [SF, 'Hackers'])] }) }; } };
   const owned = [{ type: 'book', title: 'Neuromancer', authors: ['William Gibson'] }, { type: 'periodical', title: 'News' }];
 
   const forYou = createLibraryRecommender(createRecommender(options));

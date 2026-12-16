@@ -4,6 +4,9 @@
 // [name, how it is written, Open Library headings to search for]
 // ponytail: a hand-picked English list; add a line when a kind of book is missing.
 const THEMES = [
+  ['Star Wars', /star wars/, ['star wars']],
+  ['Star Trek', /star trek/, ['star trek']],
+  ['Warhammer', /warhammer/, ['warhammer']],
   ['zombies', /\bzombies?\b|\bundead\b|living dead|walking dead/, ['zombies']],
   ['post-apocalyptic', /apocalyp|end of the world|end of civili[sz]ation|collapse of (society|civili[sz]ation)|regression \(civili[sz]ation\)|nuclear (war|holocaust|winter)\b/, ['end of the world', 'apocalyptic', 'regression (civilization)']],
   ['plague', /\bplagues?\b|pandemic|epidemic|pestilence|\bvirus(es)?\b|\binfected\b|contagio|outbreak/, ['epidemics', 'plague', 'virus diseases']],
@@ -56,14 +59,19 @@ const THEMES = [
   ['amnesia', /amnesia|memory (loss|disorders)|lost (his|her|their) memory/, ['amnesia']],
 ];
 
+// Nearly every thriller is about surviving something, so this only backs up another theme.
+export const SUPPORTING = 'survival';
 export const themeOf = topic => THEMES.find(([, pattern]) => pattern.test(topic))?.[0];
 export const headingsFor = names => THEMES.filter(([name]) => names.includes(name)).flatMap(([, , headings]) => headings);
 
-/** Themes in a description, each with how sure it is: said once in passing counts for half. */
+/**
+ * Themes in a description, each with how much it counts. What a book is about is
+ * said early or more than once; anything else is a passing mention, worth half.
+ */
 export function themesIn(text) {
-  const plain = String(text || '').replace(/<[^>]+>/g, ' ').toLowerCase();
+  const plain = String(text || '').replace(/<[^>]+>/g, ' ').trim().toLowerCase();
   return new Map(THEMES.flatMap(([name, pattern]) => {
     const times = plain.match(new RegExp(pattern, 'g'))?.length || 0;
-    return times ? [[name, times > 1 ? 1 : 0.5]] : [];
+    return times ? [[name, name !== SUPPORTING && (times > 1 || plain.search(pattern) < 200) ? 1 : 0.5]] : [];
   }));
 }

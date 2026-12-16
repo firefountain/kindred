@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Search, Settings } from 'lucide-vue-next';
 import { KButton, KEmptyState } from '@kindred/ui';
 import ConfirmDialog from './components/ConfirmDialog.vue';
@@ -7,12 +7,14 @@ import BookView from './views/BookView.vue';
 import CompareView from './views/CompareView.vue';
 import ForYouView from './views/ForYouView.vue';
 import KindleView from './views/KindleView.vue';
+import ReadingView from './views/ReadingView.vue';
 import SettingsView from './views/SettingsView.vue';
 import ShelfView from './views/ShelfView.vue';
 import StoreView from './views/StoreView.vue';
 import { metadataStore } from './stores/metadata.js';
 import { useLibrary } from './composables/useLibrary.js';
-import { changedFields, isOnKindle, isOnShelf, plural } from './library/books.js';
+import { useReading } from './composables/useReading.js';
+import { changedFields, isKindleFolder, isOnKindle, isOnShelf, kindleCopy, plural } from './library/books.js';
 import * as libraryApi from './api/library.js';
 
 const {
@@ -22,7 +24,7 @@ const {
   scan: scanKindle, importGoodreads: runGoodreadsImport, syncToKindle, enrichMissing,
 } = useLibrary();
 
-// 'shelf' = local books (move in), 'store' = discovery, 'foryou' = suggestions, 'kindle' = what is on the device (move out).
+// 'shelf' = local books (move in), 'store' = discovery, 'foryou' = suggestions, 'reading' = progress and statistics, 'kindle' = what is on the device (move out).
 const view = ref('shelf');
 const filter = ref('');
 // The open book: `selected` is the draft being edited, `saved` the stored copy.
@@ -44,6 +46,8 @@ const dialog = ref(null);
 const storeQuery = ref(''); // a search the Store runs as it opens
 
 const changes = computed(() => (selected.value ? changedFields(saved.value, selected.value).length : 0));
+// The open book as the Kindle knows it, whichever list it was opened from.
+const openKindleCopy = computed(() => selected.value && (isShelfId(editingLibraryId.value) ? kindleCopy(saved.value, kindleItems.value) : saved.value));
 const isShelfId = id => shelves.value.some(shelf => shelf.id === id);
 const kindleStatus = computed(() => {
   if (scanning.value) return 'Scanning';
@@ -192,36 +196,65 @@ function sendPicked() {
   return sendBooks(items.value.filter(item => picked.value.includes(item.id)), activeLibraryId.value);
 }
 
-async function removeFromKindle(item) {
-  if (removingId.value) return;
-  const { id: itemId, title } = item;
+const named = books => (books.length === 1 ? `“${books[0].title}”` : plural(books.length, 'book'));
+async function deleteFromKindle(books) {
+  if (removingId.value || !books.length) return;
   const libraryId = kindleLibrary.value.id;
-  const kept = isOnShelf(item, items.value);
+  const lost = books.filter(book => !isOnShelf(book, items.value));
   const approved = await dialog.value.ask({
-    title: `Remove “${title}” from the Kindle?`,
-    body: `${item.fileName} is deleted from the device. ${kept ? 'Your shelf keeps its copy.' : 'Kindred has no copy of this file on your shelf, so this cannot be undone.'}`,
-    yes: 'Remove from Kindle', no: 'Keep it', danger: true,
+    title: `Delete ${named(books)} from the Kindle?`,
+    body: [
+      'Reading position, highlights and notes on the Kindle go too.',
+      !lost.length ? `Your shelf keeps its ${books.length === 1 ? 'copy' : 'copies'}.`
+        : `${books.length === 1 ? 'This book is' : lost.length === books.length ? 'These books are' : `${lost.length} of them ${lost.length === 1 ? 'is' : 'are'}`} not on your shelf, so this cannot be undone.`,
+      books.some(isKindleFolder) && 'Books from Amazon may come back when the Kindle syncs.',
+    ].filter(Boolean).join(' '),
+    yes: 'Delete from Kindle', no: 'Keep', danger: true,
   });
   if (!approved) return;
-  removingId.value = itemId;
-  scanMessage.value = `Removing “${title}” from the Kindle.`;
+  let deleted = 0;
   try {
-    const payload = await libraryApi.removeItemFromKindle(libraryId, itemId);
-    applyKindlePayload(payload?.kindle);
-    await reloadShelf(); // refresh the shelf's pair marks
-    device.value = { ...device.value, connected: true };
-    if (isStillEditing(itemId, libraryId)) closeBook();
-    scanMessage.value = `Removed “${title}” from the Kindle.`;
-  } catch (error) {
-    // 404: already gone from the device; the server dropped it from the list.
-    if (error.status === 404 && error.payload?.kindle) {
-      applyKindlePayload(error.payload.kindle);
-      if (isStillEditing(itemId, libraryId)) closeBook();
+    for (const { id, title } of books) {
+      removingId.value = id;
+      scanMessage.value = `Deleting “${title}” from the Kindle. Keep it plugged in.`;
+      try { applyKindlePayload((await libraryApi.removeItemFromKindle(libraryId, id))?.kindle); }
+      catch (error) {
+        // 404: already gone from the device; the server dropped it from the list.
+        if (error.status !== 404 || !error.payload?.kindle) throw new Error(`“${title}” was not deleted. ${error.message}${deleted ? ` ${plural(deleted, 'book')} before it ${deleted === 1 ? 'was' : 'were'}.` : ''}`);
+        applyKindlePayload(error.payload.kindle);
+      }
+      deleted += 1;
     }
-    fail(error.message);
-  } finally {
-    removingId.value = '';
-  }
+    device.value = { ...device.value, connected: true };
+    scanMessage.value = `Deleted ${named(books)} from the Kindle.`;
+  } catch (error) { fail(error.message); }
+  removingId.value = '';
+  await reloadShelf(); // refresh the shelf's pair marks
+  if (!selected.value) return;
+  if (!isShelfId(editingLibraryId.value)) { if (!kindleItems.value.some(item => item.id === saved.value.id)) goBack(); return; }
+  const fresh = items.value.find(item => item.id === saved.value.id);
+  if (fresh) setSelected(fresh);
+}
+
+async function deleteFromShelf(books) {
+  if (!books.length || sendingId.value) return;
+  const onKindle = books.some(isOnKindle);
+  const approved = await dialog.value.ask({
+    title: `Delete ${named(books)} from your shelf?`,
+    body: `${books.length === 1 ? 'The file is' : 'The files are'} deleted from this computer. This cannot be undone.${onKindle ? ' The copy on the Kindle stays there.' : ''}`,
+    yes: 'Delete from shelf', no: 'Keep', danger: true,
+  });
+  if (!approved) return;
+  try {
+    for (const { id, title } of books) {
+      try { await libraryApi.deleteShelfBook(id); }
+      catch (error) { if (error.status !== 404) throw new Error(`“${title}” was not deleted. ${error.message}`); }
+      picked.value = picked.value.filter(value => value !== id);
+    }
+    scanMessage.value = `Deleted ${named(books)} from your shelf.`;
+  } catch (error) { fail(error.message); }
+  await reloadShelf();
+  if (selected.value && !items.value.some(item => item.id === saved.value.id)) goBack();
 }
 
 function sourcesSaved(item, count) {
@@ -286,7 +319,7 @@ async function addBooks(event) {
     items.value = payload.library?.items || items.value;
     await refreshLibraryList();
     const failed = payload.errors?.length || 0;
-    scanMessage.value = `Added ${plural(payload.added.length, 'book')} to your shelf.${failed ? ` ${libraryApi.describeUploadError({ payload: { error: `${plural(failed, 'file')} left out.`, errors: payload.errors } })}` : ''}`;
+    scanMessage.value = `Added ${plural(payload.added.length, 'book')} to your shelf.${payload.added.some(item => item.type === 'comic') ? ' Comics have their own tab.' : ''}${failed ? ` ${libraryApi.describeUploadError({ payload: { error: `${plural(failed, 'file')} left out.`, errors: payload.errors } })}` : ''}`;
   } catch (error) {
     fail(libraryApi.describeUploadError(error));
   } finally {
@@ -310,7 +343,15 @@ function updateCatalogue() {
   }));
 }
 
-onMounted(() => { window.addEventListener('popstate', onHistoryBack); loadLibraries(); });
+function openReading(itemIds) {
+  const onShelf = items.value.find(item => itemIds.includes(item.id));
+  const item = onShelf || kindleItems.value.find(entry => itemIds.includes(entry.id));
+  if (item) choose(item, onShelf ? activeLibraryId.value : kindleLibrary.value.id);
+}
+const { load: loadReading } = useReading();
+watch(kindleItems, loadReading); // every scan may bring new progress
+
+onMounted(() => { window.addEventListener('popstate', onHistoryBack); loadLibraries(); loadReading(); });
 onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
 </script>
 
@@ -324,6 +365,7 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
       <button type="button" :aria-current="view === 'shelf' ? 'page' : undefined" @click="show('shelf')">Shelf <span>{{ items.length }}</span></button>
       <button type="button" :aria-current="view === 'store' ? 'page' : undefined" @click="show('store')">Store</button>
       <button type="button" :aria-current="view === 'foryou' ? 'page' : undefined" @click="show('foryou')">For you</button>
+      <button type="button" :aria-current="view === 'reading' ? 'page' : undefined" @click="show('reading')">Reading</button>
       <button type="button" :aria-current="view === 'kindle' ? 'page' : undefined" @click="show('kindle')">Kindle <span v-if="kindleLibrary">{{ kindleItems.length }}</span></button>
     </nav>
     <select v-if="shelves.length > 1" v-model="activeLibraryId" class="k-input shelf-picker" aria-label="Choose a shelf" :disabled="Boolean(selected || sendingId)" @change="picked = []; openLibrary(activeLibraryId)"><option v-for="lib in shelves" :key="lib.id" :value="lib.id">{{ lib.name }} ({{ lib.itemCount }})</option></select>
@@ -350,18 +392,21 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     :saving="saving"
     :finding="finding"
     :sending="sendingId === selected.id"
-    :removing="removingId === selected.id"
+    :removing="Boolean(removingId)"
+    :can-delete-from-kindle="Boolean(openKindleCopy)"
     @back="goBack"
     @save="save"
     @undo="selected = clone(saved)"
     @find="findDetails"
     @compare="compare"
     @send="sendBooks([saved], editingLibraryId)"
-    @remove="removeFromKindle(saved)"
+    @delete-from-kindle="deleteFromKindle([openKindleCopy])"
+    @delete-from-shelf="deleteFromShelf([saved])"
     @store="findInStore"
   />
   <StoreView v-else-if="view === 'store'" :shelf-items="items" :find="storeQuery" @arrived="reloadShelf" @settings="show('settings')" />
   <ForYouView v-else-if="view === 'foryou'" @store="findInStore" @settings="show('settings')" />
+  <ReadingView v-else-if="view === 'reading'" :scanning="scanning" :kindle-status="kindleStatus" @open="openReading" @scan="scanKindle" @shelf="show('shelf')" />
   <SettingsView v-else-if="view === 'settings'" />
   <KindleView
     v-else-if="view === 'kindle'"
@@ -375,7 +420,7 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     :syncing="syncing"
     :removing-id="removingId"
     @open="item => choose(item, kindleLibrary.id)"
-    @remove="removeFromKindle"
+    @delete="deleteFromKindle"
     @scan="scanKindle"
     @sync="updateCatalogue"
     @recheck="startRecheck(kindleItems, kindleLibrary.id)"
@@ -397,6 +442,7 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     :enrichment-job="enrichmentJob"
     @open="item => choose(item, activeLibraryId)"
     @send="sendPicked"
+    @delete="deleteFromShelf(items.filter(item => picked.includes(item.id)))"
     @add="addBooks"
     @import-goodreads="importGoodreads"
     @fill="enrichMissing"

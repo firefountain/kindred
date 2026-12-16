@@ -2,9 +2,11 @@
 import { computed, ref, watch } from 'vue';
 import { ChevronLeft } from 'lucide-vue-next';
 import { KBookCover, KButton, KPairMark } from '@kindred/ui';
+import ReadingBar from '../components/ReadingBar.vue';
 import SuggestionGrid from '../components/SuggestionGrid.vue';
 import { getRecommendations } from '../api/library.js';
-import { authorsLine, formatBytes, isFieldChanged, isKindleFolder, plural, sourceName } from '../library/books.js';
+import { useReading } from '../composables/useReading.js';
+import { ago, authorsLine, duration, formatBytes, isFieldChanged, plural, sourceName } from '../library/books.js';
 
 // `item` is the reactive draft owned by App and edited in place; `saved` is the
 // book as last stored, used to show what has changed.
@@ -20,10 +22,11 @@ const props = defineProps({
   finding: Boolean,
   sending: Boolean,
   removing: Boolean,
+  canDeleteFromKindle: Boolean,
 });
-const emit = defineEmits(['back', 'save', 'undo', 'find', 'compare', 'send', 'remove', 'store']);
+const emit = defineEmits(['back', 'save', 'undo', 'find', 'compare', 'send', 'delete-from-kindle', 'delete-from-shelf', 'store']);
 
-const TYPES = [['book', 'Book'], ['periodical', 'Periodical'], ['dictionary', 'Dictionary'], ['document', 'Document']];
+const TYPES = [['book', 'Book'], ['comic', 'Comic'], ['periodical', 'Periodical'], ['dictionary', 'Dictionary'], ['document', 'Document']];
 const FIELDS = [
   { key: 'title', label: 'Title' },
   { key: 'authors', label: 'Authors' },
@@ -60,6 +63,27 @@ function source(key) {
   return sourceName(props.item.metadataSource?.[key]) || 'From the file';
 }
 
+// How far you are: from the Kindle's last scan, or set here.
+const { progressOf, setPercent } = useReading();
+const progress = computed(() => progressOf(props.saved));
+const readSoFar = ref(null);
+const marking = ref(false);
+const markProblem = ref('');
+watch(() => progress.value?.percent, percent => { readSoFar.value = percent == null ? null : Math.floor(percent * 100 + 1e-6); }, { immediate: true });
+async function mark(percent) {
+  if (typeof percent !== 'number' || marking.value) return;
+  marking.value = true;
+  markProblem.value = '';
+  try { await setPercent(props.libraryId, props.saved.id, percent / 100); }
+  catch (error) { markProblem.value = error.message; }
+  finally { marking.value = false; }
+}
+const progressNote = computed(() => {
+  const { msLeft, ms, lastReadAt, finishedAt, highlights, by } = progress.value || {};
+  return [finishedAt ? `Finished ${ago(finishedAt)}` : msLeft && `About ${duration(msLeft)} left at your pace`, ms && `${duration(ms)} spent reading`, highlights && plural(highlights, 'highlight'),
+    !finishedAt && lastReadAt && `Last read ${ago(lastReadAt)}`, by === 'you' && 'Set by you'].filter(Boolean);
+});
+
 // What to read next. Looked up when the book opens; takes a few seconds the first time.
 const next = ref({ loading: false, error: '', off: false, groups: [] });
 const nextCount = computed(() => next.value.groups.reduce((sum, group) => sum + group.books.length, 0));
@@ -91,8 +115,17 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
         <div class="stand"><KBookCover :src="item.coverUrl" :title="item.title" :author="authorsLine(item)" :grey="!fromShelf" /></div>
         <p class="where"><KPairMark :shelf="onShelf" :kindle="onKindle" :working="sending" /> {{ sending ? 'Copying' : onShelf && onKindle ? 'Shelf and Kindle' : onShelf ? 'Shelf only' : 'Kindle only' }}</p>
         <KButton v-if="fromShelf" :variant="onKindle ? 'secondary' : 'primary'" :working="sending" :disabled="dirty" @click="emit('send')">{{ sending ? 'Copying' : onKindle ? 'Send again' : 'Send to Kindle' }}</KButton>
-        <p v-else-if="isKindleFolder(item)" class="k-muted small">Amazon keeps this book in a folder of its own. To remove it, use the Kindle itself.</p>
-        <KButton v-else variant="danger" :working="removing" @click="emit('remove')">{{ removing ? 'Removing' : 'Remove from Kindle' }}</KButton>
+        <div class="pair">
+          <KButton v-if="canDeleteFromKindle" variant="danger" :working="removing" :disabled="dirty || sending" @click="emit('delete-from-kindle')">{{ removing ? 'Deleting' : 'Delete from Kindle' }}</KButton>
+          <KButton v-if="fromShelf" variant="danger" :disabled="dirty || sending || removing" @click="emit('delete-from-shelf')">Delete from shelf</KButton>
+        </div>
+        <form v-if="['book', 'comic'].includes(saved.type)" class="progress" @submit.prevent="mark(readSoFar)">
+          <ReadingBar v-if="progress?.percent != null" :percent="progress.percent" />
+          <p v-for="note in progressNote" :key="note" class="k-muted small">{{ note }}</p>
+          <div class="set"><label for="f-read">Read so far</label><input id="f-read" v-model.number="readSoFar" type="number" min="0" max="100" required class="k-input"><span>%</span><KButton type="submit" :working="marking">Set</KButton></div>
+          <KButton v-if="progress?.status !== 'finished'" variant="ghost" :disabled="marking" @click="mark(100)">Mark as finished</KButton>
+          <p v-if="markProblem" class="k-alarm small" role="alert">{{ markProblem }}</p>
+        </form>
         <div class="pair">
           <KButton :disabled="dirty || finding" @click="emit('compare')">Compare sources</KButton>
           <KButton :working="finding" :disabled="dirty" @click="emit('find')">{{ finding ? 'Looking' : 'Find details' }}</KButton>
@@ -113,6 +146,11 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
             <label for="f-type">Type</label>
             <div class="value"><select id="f-type" v-model="item.type" class="k-input" :class="{ 'is-changed': changed('type') }"><option v-for="[id, label] in TYPES" :key="id" :value="id">{{ label }}</option></select></div>
             <span class="source">{{ changed('type') ? 'Changed by you' : '' }}</span>
+          </div>
+          <div v-if="fromShelf && item.type === 'comic'" class="field">
+            <label for="f-rtl">Right to left</label>
+            <div class="value"><label class="check"><input id="f-rtl" v-model="item.rightToLeft" type="checkbox" :true-value="true" false-value="">For manga. Puts the halves of a double page in the right order on the Kindle.</label></div>
+            <span class="source">{{ changed('rightToLeft') ? 'Changed by you' : '' }}</span>
           </div>
           <div v-for="field in FIELDS" :key="field.key" class="field">
             <label :for="`f-${field.key}`">{{ field.label }}</label>
@@ -165,6 +203,10 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
 .stand { border-bottom: 2px solid var(--k-ink); font-size: 26px; }
 .stand .k-cover { max-width: 288px; }
 .where { display: flex; align-items: center; gap: 9px; }
+.progress { display: flex; flex-direction: column; gap: 6px; padding: 14px 0; border-block: 1px solid var(--k-line); }
+.set { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.set label { flex: 1; font-weight: 600; }
+.set .k-input { width: 76px; }
 .pair { display: flex; flex-wrap: wrap; gap: 10px; }
 .pair > * { flex: 1 1 auto; }
 .small { font-size: 13px; }
@@ -172,10 +214,12 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
 .main { flex: 999 1 480px; min-width: 0; }
 .main h1 { font-size: clamp(30px, 4vw, 48px); line-height: 1.1; }
 .byline { margin: 10px 0 28px; font-size: 18px; }
-form { border-top: 2px solid var(--k-ink); }
+#book-form { border-top: 2px solid var(--k-ink); }
 .field { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; padding: 9px 0; border-bottom: 1px solid var(--k-line); }
 .field label { flex: 0 0 124px; font-weight: 600; }
 .value { flex: 999 1 260px; min-width: 0; }
+.field .check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 400; }
+.check input { flex: none; width: 20px; height: 20px; accent-color: var(--k-ink); }
 .value .small { margin-top: 5px; }
 .source { flex: 0 0 124px; color: var(--k-mid); font-size: 13px; }
 .value .k-data { font-size: 16px; }

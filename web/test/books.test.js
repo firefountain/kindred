@@ -53,3 +53,13 @@ test('ago says how old a saved search is', async () => {
   assert.deepEqual(['2026-12-12T11:59:40Z', '2026-12-12T11:30:00Z', '2026-12-12T09:00:00Z', '2026-12-11T11:00:00Z', '2026-12-08T11:00:00Z'].map(date => ago(date, now)),
     ['just now', '30 minutes ago', '3 hours ago', 'yesterday', '4 days ago']);
 });
+
+test('reading time, percentages and the calendar', async () => {
+  const { duration, percentText, readingDays } = await import('../src/library/books.js');
+  assert.deepEqual([0, 20_000, 45 * 60_000, 60 * 60_000, 200 * 60_000, 605 * 60_000].map(duration), ['', '', '45 min', '1 h', '3 h 20 min', '10 h']);
+  assert.deepEqual([0, 0.29, 0.999, 1].map(percentText), ['0%', '29%', '99%', '100%']);
+  const days = readingDays({ '2026-12-10': 2, '2026-12-12': 0 }, new Date(2026, 11, 12));
+  assert.equal(days.length, 181);
+  assert.equal(new Date(`${days[0].date}T12:00`).getDay(), 1);
+  assert.deepEqual(days.slice(-3), [{ date: '2026-12-10', read: true, marks: 2 }, { date: '2026-12-11', read: false, marks: 0 }, { date: '2026-12-12', read: true, marks: 0 }]);
+});

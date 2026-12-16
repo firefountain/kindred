@@ -29,6 +29,9 @@ export function removeItemFromKindle(libraryId, itemId, options = {}) {
   return apiRequest(`/api/v1/libraries/${libraryId}/items/${itemId}/device`, { method: 'DELETE', signal: options.signal, fetch: options.fetch });
 }
 
+// Delete a book and its file from the shelf.
+export const deleteShelfBook = id => apiRequest(`/api/v1/store/items/${id}`, { method: 'DELETE' });
+
 export function saveItem(libraryId, itemId, item, { sync = true, ...options } = {}) {
   return apiRequest(`/api/v1/libraries/${libraryId}/items/${itemId}?sync=${sync}`, {
     method: 'PUT', body: item, signal: options.signal, fetch: options.fetch,
@@ -144,4 +147,10 @@ export function getRecommendations(libraryId, itemId) {
 // Suggestions from every book. `start` begins looking up the ones not known yet.
 export function getSuggestions(start = false) {
   return apiRequest('/api/v1/recommendations', { method: 'POST', body: { start } });
+}
+
+// How far along each book is, with totals for the Reading page.
+export const getReading = () => apiRequest('/api/v1/reading');
+export function setReading(libraryId, itemId, percent) {
+  return apiRequest(`/api/v1/libraries/${libraryId}/items/${itemId}/reading`, { method: 'PUT', body: { percent } });
 }

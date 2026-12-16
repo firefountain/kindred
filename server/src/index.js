@@ -12,12 +12,16 @@ import { createLibraryStore, isSafeId } from './libraryStore.js';
 import { createSecurityMiddleware, securityConfig } from './security.js';
 import { createMetadataRouter } from './metadataApi.js';
 import { createStoreRouter, fetchImage } from './storeApi.js';
+import { createKindleConverter } from './kindleFormat.js';
 import { createLocalStore } from './localStore.js';
+import { createComicCatalogue } from './comicCatalogue.js';
+import { COMIC_EXTENSIONS } from './comicFile.js';
 import { expandBookUploads, ARCHIVE_EXTENSIONS } from './archiveIntake.js';
 import { prepareReviewedBook, matchReviewedMetadata } from './importPreparation.js';
 import { plainText, enrichLibraryItem, searchMetadataForItem, useMetadataService } from './enrichment.js';
 import { createLibraryRecommender, createRecommender } from '@kindred/metadata-service';
 import { createCoverHandler } from './coverCache.js';
+import { createReading } from './reading.js';
 import { createSettings, createSettingsRouter } from './settings.js';
 
 const PORT = Number(process.env.PORT || 4311);
@@ -31,12 +35,12 @@ function defaultDataDir() {
 }
 
 const LEGACY_DATA_DIR = path.join(ROOT, 'data');
-const SUPPORTED = new Set(['.epub', '.mobi', '.azw', '.azw3', '.pdf', '.kfx']);
+const SUPPORTED = new Set(['.epub', '.mobi', '.azw', '.azw3', '.pdf', '.kfx', ...COMIC_EXTENSIONS]);
 // Stream uploads to disk rather than buffering up to 20 x 250MB in memory.
 // Books are read back from these temp files one at a time at processing time.
 const UPLOAD_TMP_DIR = path.join(os.tmpdir(), 'kindred-uploads');
 fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
-const upload = multer({ dest: UPLOAD_TMP_DIR, limits: { fileSize: 250 * 1024 * 1024, files: 20 } });
+const upload = multer({ dest: UPLOAD_TMP_DIR, limits: { fileSize: 1024 * 1024 * 1024, files: 20 } });
 
 function uploadBytesOf(file) {
   return file.buffer ?? fs.readFileSync(file.path);
@@ -115,8 +119,33 @@ export function createApp(options = {}) {
   // Hidden suggestions are left out the same way as books already here.
   const ownedBooks = () => [...Object.values(store.read().libraries).flatMap(library => library.items || []), ...settings.hidden()];
   const canRecommend = () => settings.sources().find(source => source.id === 'openLibrary').enabled;
-  const local = options.local || createLocalStore(store, { dataDir: DATA_DIR, booksDir: settings.booksDir, fetchImage: options.fetchImage || fetchImage });
+  const reading = createReading(DATA_DIR);
+  function saveScan(result) {
+    const library = store.saveScan(result);
+    try { reading.addScan(result.reading, library); }
+    catch (error) { console.warn(`Reading progress was not saved: ${error.message}`); }
+    return describeFromShelf(library);
+  }
+  // A file name says little. A book sent from the shelf shows the shelf's
+  // details on the Kindle page, except where something better was saved there.
+  function describeFromShelf(library) {
+    const sent = new Map(local.items().filter(item => item.sync?.filename).map(item => [item.sync.filename.toLowerCase(), item]));
+    for (const item of library.items) {
+      const shelf = sent.get(String(item.fileName || '').toLowerCase());
+      if (!shelf) continue;
+      const fields = ['type', 'title', 'subtitle', ...ENRICHED_FIELDS]
+        .filter(key => shelf[key] != null && /^(|missing|device filename|Your shelf)$/.test(item.metadataSource?.[key] || ''));
+      store.updateItem(library.id, item.id, {
+        ...Object.fromEntries(fields.map(key => [key, shelf[key]])),
+        metadataSource: Object.fromEntries(fields.map(key => [key, 'Your shelf'])),
+      });
+    }
+    return store.get(library.id);
+  }
+  const comics = options.comics || createComicCatalogue({ sources: settings.sources, cache: settings.caches?.details });
+  const local = options.local || createLocalStore(store, { describeComic: comics.describe, dataDir: DATA_DIR, booksDir: settings.booksDir, fetchImage: options.fetchImage || fetchImage });
   local.ensureShelf();
+  const toKindle = options.toKindle || createKindleConverter(DATA_DIR, { fetchImage: options.fetchImage || fetchImage });
   const jobs = new Map();
 
   // Ids become object keys in the state file; refuse anything else up front.
@@ -197,7 +226,7 @@ export function createApp(options = {}) {
   }
 
   function allowedPatch(body = {}) {
-    const allowed = ['type','title','subtitle','authors','isbn','asin','publisher','language','description','coverUrl','series','seriesIndex','tags','collections','metadataSource','metadataMatch'];
+    const allowed = ['type','title','subtitle','authors','rightToLeft','isbn','asin','publisher','language','description','coverUrl','series','seriesIndex','tags','collections','metadataSource','metadataMatch'];
     return Object.fromEntries(allowed.filter(key => key in body).map(key => [key, body[key]]));
   }
 
@@ -452,6 +481,22 @@ export function createApp(options = {}) {
     }
   });
 
+  const readingView = () => reading.view(Object.values(store.read().libraries));
+  app.get('/api/v1/reading', (_req, res) => {
+    try { return res.json(readingView()); }
+    catch (error) { return res.status(500).json({ error: `Your reading history could not be read. ${error.message}` }); }
+  });
+  app.put('/api/v1/libraries/:libraryId/items/:itemId/reading', (req, res) => {
+    const item = findItem(req.params.libraryId, req.params.itemId);
+    if (!item) return res.status(404).json({ error: 'Library item not found' });
+    const percent = req.body?.percent;
+    if (typeof percent !== 'number' || !(percent >= 0 && percent <= 1)) return res.status(400).json({ error: 'percent must be between 0 and 1' });
+    try {
+      reading.setPercent(item, store.get(req.params.libraryId), percent);
+      return res.json(readingView());
+    } catch (error) { return res.status(500).json({ error: `Your progress was not saved. ${error.message}` }); }
+  });
+
   app.get('/api/v1/libraries/:libraryId/items/:itemId/recommendations', async (req, res) => {
     const item = findItem(req.params.libraryId, req.params.itemId);
     if (!item) return res.status(404).json({ error: 'Library item not found' });
@@ -647,7 +692,8 @@ export function createApp(options = {}) {
         prepared = { ...book, uploadBuffer: book.load(), writeback: { attempted: true, verified: false, reason: error.message } };
       }
       try {
-        const result = await withMtpLock(() => kindle.uploadBookToKindle({ filename: prepared.fileName, bytes: new Uint8Array(prepared.uploadBuffer) }));
+        const file = await toKindle({ fileName: prepared.fileName, bytes: prepared.uploadBuffer, item: { ...prepared.writeback?.metadata, ...review } });
+        const result = await withMtpLock(() => kindle.uploadBookToKindle({ filename: file.filename, bytes: new Uint8Array(file.bytes) }));
         added.push({ ...result, fileName: prepared.fileName, archiveName: book.archiveName, writeback: prepared.writeback });
         // The review paired with this exact book wins over a filename lookup.
         if (review && result?.filename) reviewedByName.set(String(result.filename).toLowerCase(), review);
@@ -662,7 +708,7 @@ export function createApp(options = {}) {
       // normal MTP flakiness) must not drop the response: report partial success.
       try {
         const result = await withMtpLock(() => kindle.scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } }));
-        refreshed = store.saveScan(result);
+        refreshed = saveScan(result);
         for (const item of refreshed.items || []) {
           const reviewed = reviewedByName.get(String(item.fileName || '').toLowerCase());
           if (reviewed) store.updateItem(refreshed.id, item.id, allowedPatch(reviewed));
@@ -710,12 +756,13 @@ export function createApp(options = {}) {
     const errors = [];
     for (const book of discovered.books) {
       try {
-        // The shelf stores EPUB only (it is the canonical editable format).
-        if (path.extname(book.fileName).toLowerCase() !== '.epub') throw new Error('Only EPUB books can be added to the shelf');
+        const extension = path.extname(book.fileName).toLowerCase();
+        const type = COMIC_EXTENSIONS.has(extension) ? 'comic' : 'book';
+        if (type === 'book' && extension !== '.epub') throw new Error('Only EPUB books and CBZ or CBR comics can be added to the shelf');
         // Loading inside the try keeps one unreadable archive entry from failing the whole batch.
         const bytes = book.load ? book.load() : book.buffer;
         const md5 = crypto.createHash('md5').update(bytes).digest('hex');
-        const result = await local.addBook({ buffer: bytes, md5, fileName: book.fileName, source: 'upload' });
+        const result = await local.addBook({ buffer: bytes, md5, fileName: book.fileName, type, source: 'upload' });
         added.push(result.item);
       } catch (error) {
         errors.push({ fileName: book.fileName, archiveName: book.archiveName, error: error.message });
@@ -730,7 +777,7 @@ export function createApp(options = {}) {
   async function rescanKindle() {
     try {
       const result = await kindle.scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } });
-      return { library: store.saveScan(result), error: '' };
+      return { library: saveScan(result), error: '' };
     } catch (error) {
       return { library: null, error: error.message };
     }
@@ -744,19 +791,16 @@ export function createApp(options = {}) {
     if (library.id !== local.shelfId) return res.status(400).json({ error: 'Book files are only kept for the main shelf' });
     const found = local.readBookFile(req.params.itemId);
     if (!found) return res.status(404).json({ error: 'The book file is missing from the shelf' });
-    let prepared;
     try {
-      prepared = prepareReviewedBook({ buffer: found.buffer, fileName: found.item.fileName || `${found.item.id}.epub`, extension: '.epub' }, found.item);
-    } catch (error) {
-      prepared = { fileName: found.item.fileName || `${found.item.id}.epub`, uploadBuffer: found.buffer, writeback: { attempted: true, verified: false, reason: error.message } };
-    }
-    try {
-      const { result, rescan } = await withMtpLock(async () => {
-        const uploaded = await kindle.uploadBookToKindle({ filename: prepared.fileName, bytes: new Uint8Array(prepared.uploadBuffer) });
-        return { result: uploaded, rescan: await rescanKindle() };
-      });
-      const item = store.updateItem(library.id, found.item.id, {
-        sync: { status: 'sent', at: new Date().toISOString(), verified: Boolean(result.verified), filename: result.filename },
+      // Converted before the USB lock: it can take a while for a big book.
+      const file = await toKindle({ fileName: found.item.fileName || `${found.item.id}.epub`, bytes: found.buffer, item: found.item });
+      const { result, item, rescan } = await withMtpLock(async () => {
+        const uploaded = await kindle.uploadBookToKindle({ filename: file.filename, bytes: new Uint8Array(file.bytes) });
+        // Marked before the scan, so the scan can tell which shelf book this is.
+        const marked = store.updateItem(library.id, found.item.id, {
+          sync: { status: 'sent', at: new Date().toISOString(), verified: Boolean(uploaded.verified), filename: uploaded.filename },
+        });
+        return { result: uploaded, item: marked, rescan: await rescanKindle() };
       });
       return res.json({
         result,
@@ -804,7 +848,7 @@ export function createApp(options = {}) {
     mtpScanPromise = withMtpLock(() => kindle.scanKindleMtp({ onProgress: progress => { mtpProgress = progress; } }));
     try {
       const result = await mtpScanPromise;
-      const library = store.saveScan(result);
+      const library = saveScan(result);
       mtpProgress = { phase: 'done', current: result.items.length, total: result.items.length };
       return res.json(libraryPayload(library, true));
     } catch (error) {
@@ -828,7 +872,7 @@ export function createApp(options = {}) {
   app.use('/api/v2/metadata', createMetadataRouter({ store, service: settings.metadata }));
   app.use('/api/v1/settings', createSettingsRouter(settings, { local }));
   app.get('/api/v1/covers', createCoverHandler(settings.caches.covers));
-  app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, searches: settings.caches.searches, lock: withMtpLock, upload: kindle.uploadBookToKindle }));
+  app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, comics, searches: settings.caches.searches, lock: withMtpLock, upload: kindle.uploadBookToKindle, toKindle }));
 
   return { app, store, jobs, dataDir: DATA_DIR, security, withMtpLock };
 }

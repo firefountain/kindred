@@ -41,6 +41,28 @@ test('deleteBookFromKindle re-finds the file by path when the handle now names a
   } finally { restore(); }
 });
 
+test('deleteBookFromKindle takes the notes folder with the book, and nothing else', async () => {
+  const restore = quiet();
+  try {
+    const { device, FakeMtp } = createFakeKindle({ files: {
+      'documents/Dune.mobi': 'd', 'documents/Dune.sdr/a.azw3f': 'n', 'documents/Dune.sdr/assets/b.kfx': 'n', 'documents/Dune.sdr/res/nameless': 'n',
+      'documents/Dune Messiah.mobi': 'm', 'documents/Dune Messiah.sdr/a.azw3f': 'n',
+      'documents/Two.epub': 'e', 'documents/Two.mobi': 'm', 'documents/Two.sdr/a.azw3f': 'n',
+      'documents/My Clippings.txt': 'c', 'documents/My Clippings.sdr/a.yjf': 'n',
+    } });
+    const names = () => [...device.objects.values()].map(object => object.name);
+    const remove = fileName => deleteBookFromKindle({ fileName, relativePath: fileName, Mtp: FakeMtp });
+    await remove('Dune.mobi');
+    assert.deepEqual(names().filter(name => /^(Dune|assets|b\.kfx|res|nameless)/.test(name)), ['Dune Messiah.mobi', 'Dune Messiah.sdr']);
+    await remove('Two.epub');
+    assert.deepEqual(names().filter(name => name.startsWith('Two')), ['Two.mobi', 'Two.sdr'], 'notes stay while another copy uses them');
+    await assert.rejects(remove('Two.sdr'), /belongs to a book/);
+    await remove('My Clippings.sdr');
+    assert.deepEqual(names().filter(name => name.startsWith('My')), ['My Clippings.txt']);
+    assert.equal(device.openSessions, 0);
+  } finally { restore(); }
+});
+
 test('deleteBookFromKindle refuses folders and reports missing files', async () => {
   const restore = quiet();
   try {
@@ -82,7 +104,8 @@ async function start({ kindle = {}, shelfItems = [], kindleItems = [] } = {}) {
       return item ? { item, buffer: Buffer.from('not really an epub') } : null;
     },
   };
-  created = createApp({ dataDir, kindle, local: fakeLocal, security: securityConfig({}) });
+  const toKindle = async ({ fileName, bytes }) => ({ filename: fileName.replace('.epub', '.mobi'), bytes });
+  created = createApp({ dataDir, kindle, toKindle, local: fakeLocal, security: securityConfig({}) });
   const server = await new Promise(resolve => { const s = created.app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   return { ...created, call: (route, init = {}) => fetch(`${base}${route}`, init), close: () => new Promise(resolve => server.close(resolve)) };
@@ -91,20 +114,21 @@ async function start({ kindle = {}, shelfItems = [], kindleItems = [] } = {}) {
 test('send copies a shelf book to the Kindle, marks it and refreshes the Kindle list', async () => {
   const uploads = [];
   const ctx = await start({
-    shelfItems: [{ id: 'b1', type: 'book', title: 'Dune', fileName: 'Dune.epub' }],
+    shelfItems: [{ id: 'b1', type: 'book', title: 'Dune', authors: ['Frank Herbert'], coverUrl: '/dune.jpg', fileName: 'Dune.epub' }],
     kindle: {
       uploadBookToKindle: async ({ filename }) => { uploads.push(filename); return { verified: true, handle: 7, filename }; },
-      scanKindleMtp: async () => ({ device: { connected: true, id: 'kindle-1', name: 'Kindle' }, items: [{ id: 'k1', type: 'book', title: 'Dune', fileName: 'Dune.epub' }], calibre: { entries: [] } }),
+      scanKindleMtp: async () => ({ device: { connected: true, id: 'kindle-1', name: 'Kindle' }, items: [{ id: 'k1', type: 'book', title: 'dune mobi', authors: [], fileName: 'Dune.mobi', metadataSource: { title: 'device filename', authors: 'missing' } }], calibre: { entries: [] } }),
     },
   });
   try {
     const res = await ctx.call(`/api/v1/libraries/${SHELF}/items/b1/send`, { method: 'POST' });
     const body = await res.json();
     assert.equal(res.status, 200, JSON.stringify(body));
-    assert.deepEqual(uploads, ['Dune.epub']);
+    assert.deepEqual(uploads, ['Dune.mobi']);
     assert.equal(body.item.sync.status, 'sent');
-    assert.equal(body.item.sync.filename, 'Dune.epub');
-    assert.deepEqual(body.kindle.items.map(item => item.title), ['Dune']);
+    assert.equal(body.item.sync.filename, 'Dune.mobi');
+    const [onKindle] = body.kindle.items;
+    assert.deepEqual([onKindle.title, onKindle.authors, onKindle.coverUrl], ['Dune', ['Frank Herbert'], '/dune.jpg'], 'the Kindle list shows the shelf details');
     assert.equal(body.warning, '');
   } finally { await ctx.close(); }
 });
