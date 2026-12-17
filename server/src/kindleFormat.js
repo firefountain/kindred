@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { COMIC_EXTENSIONS, comicToEpub, lockTurn } from './comicFile.js';
 import { shelfName } from './localStore.js';
+import { insertFrontPage } from '@kindred/epub-core';
 
 const run = promisify(execFile);
 
@@ -22,11 +23,15 @@ export function createKindleConverter(dataDir, { fetchImage } = {}) {
     }
   }
 
-  return async function toKindle({ fileName, bytes, item = {} }) {
+  return async function toKindle({ fileName, bytes, item = {}, frontPage = null }) {
     const extension = path.extname(fileName).toLowerCase();
     if (extension !== '.epub' && !COMIC_EXTENSIONS.has(extension)) return { filename: fileName, bytes };
     const title = item.title || path.basename(fileName, path.extname(fileName));
-    const epub = COMIC_EXTENSIONS.has(extension) ? await comicToEpub(bytes, { ...item, title }) : bytes;
+    let epub = COMIC_EXTENSIONS.has(extension) ? await comicToEpub(bytes, { ...item, title }) : bytes;
+    // A page of what StoryGraph readers say, first in the book. Never blocks a send.
+    if (frontPage && extension === '.epub') {
+      try { epub = insertFrontPage(epub, frontPage); } catch { /* sent without it */ }
+    }
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'kindred-kindle-'));
     const file = name => path.join(folder, name);
     try {

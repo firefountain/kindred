@@ -14,7 +14,11 @@ import { createMetadataRouter } from './metadataApi.js';
 import { createStoreRouter, fetchImage } from './storeApi.js';
 import { createKindleConverter } from './kindleFormat.js';
 import { createLocalStore } from './localStore.js';
-import { configureStoryGraph } from './storygraph.js';
+import { configureStoryGraph, readStoryGraphPrefs, storyGraphProvider } from './storygraph.js';
+import { escapeXml } from '@kindred/epub-core';
+import { createStoryGraphShelf } from './storygraphShelf.js';
+import { createDiskCache } from './diskCache.js';
+import { createStoryGraphRouter } from './storygraphApi.js';
 import { createComicCatalogue } from './comicCatalogue.js';
 import { COMIC_EXTENSIONS } from './comicFile.js';
 import { expandBookUploads, ARCHIVE_EXTENSIONS } from './archiveIntake.js';
@@ -122,9 +126,35 @@ export function createApp(options = {}) {
   const ownedBooks = () => [...Object.values(store.read().libraries).flatMap(library => library.items || []), ...settings.hidden()];
   const canRecommend = () => settings.sources().find(source => source.id === 'openLibrary').enabled;
   const reading = createReading(DATA_DIR);
+  // StoryGraph runs in the background: soon after a change, and every half hour.
+  // When a book is finished, the next Up Next book goes to the Kindle, if it is plugged in.
+  const sendNextUpNext = async () => {
+    if (!readStoryGraphPrefs().autoSendUpNext) return;
+    const next = storygraph.upNext().find(({ item }) => !item.sync?.filename);
+    if (!next) return;
+    try { await sendShelfItem(next.libraryId, next.item.id); console.log(`Up Next: sent “${next.item.title}” to the Kindle.`); }
+    catch (error) { console.warn(`Up Next: “${next.item.title}” was not sent: ${error.message}`); }
+  };
+  const storygraph = options.storygraph || createStoryGraphShelf({
+    store, reading, provider: storyGraphProvider, owned: ownedBooks, log: message => console.warn(message),
+    cache: createDiskCache(path.join(DATA_DIR, 'cache', 'storygraph-pages'), { maxBytes: 10 * 1024 * 1024 }),
+    onFinished: () => { setTimeout(sendNextUpNext, 0); },
+  });
+  let storyGraphTimer = null;
+  let storyGraphOn = false;
+  const storyGraphSoon = (delay = 60_000) => {
+    if (!storyGraphOn) return;
+    clearTimeout(storyGraphTimer);
+    storyGraphTimer = setTimeout(() => {
+      storygraph.fill().then(() => storygraph.sync()).then(() => storygraph.fromYourAuthors()).catch(error => console.warn(`StoryGraph: ${error.message}`))
+        .finally(() => { storyGraphTimer = setTimeout(() => storyGraphSoon(0), 30 * 60_000); storyGraphTimer.unref?.(); });
+    }, delay);
+    storyGraphTimer.unref?.();
+  };
+  const startStoryGraph = () => { storyGraphOn = true; storyGraphSoon(15_000); };
   function saveScan(result) {
     const library = store.saveScan(result);
-    try { reading.addScan(result.reading, library); }
+    try { reading.addScan(result.reading, library); storyGraphSoon(); }
     catch (error) { console.warn(`Reading progress was not saved: ${error.message}`); }
     return describeFromShelf(library);
   }
@@ -771,6 +801,7 @@ export function createApp(options = {}) {
       }
     }
     if (errors.length && !added.length) return res.status(422).json({ error: `None of the books could be added: ${errors[0].error}`, errors });
+    if (added.length) storyGraphSoon(5000);
     return res.status(201).json({ added, errors, library: libraryPayload(store.get(library.id), false) });
   }));
 
@@ -786,34 +817,56 @@ export function createApp(options = {}) {
   }
 
   // Move out: copy a shelf book onto the Kindle. The shelf keeps its copy.
+  // The first page of a Kindle copy: what StoryGraph readers say about the book.
+  function cardPage(book, card) {
+    if (!card || (!card.moods.length && !card.line && !card.lot.length)) return null;
+    const x = escapeXml;
+    const parts = [
+      `<h1>${x(book.title)}</h1>`,
+      `<p class="s">${x([(book.authors || []).join(', '), card.series].filter(Boolean).join(' · '))}</p>`,
+      card.line && `<p>${x(card.line)}</p><p class="s">Written by SGAI, StoryGraph's own AI.</p>`,
+      (card.moods.length || card.pace) && `<p class="k">Mood</p><p>${x([...card.moods, card.pace && `${card.pace}-paced`].filter(Boolean).join(', '))}</p>`,
+      card.lot.length && `<p class="k">A lot of</p><p>${x(card.lot.join(', '))}</p>`,
+      card.some.length && `<p class="k">Some</p><p>${x(card.some.join(', '))}</p>`,
+      `<p class="s k">From StoryGraph readers${card.rating ? ` · ${x(card.rating.toFixed(2))} stars` : ''}</p>`,
+    ];
+    return { title: 'About this book', body: parts.filter(Boolean).join('\n') };
+  }
+
+  // Copies a shelf book onto the Kindle. The shelf keeps its copy.
+  async function sendShelfItem(libraryId, itemId) {
+    const library = store.get(libraryId);
+    const refuse = (status, message) => Object.assign(new Error(message), { status });
+    if (!library) throw refuse(404, 'Library not found');
+    if (library.kind !== 'local') throw refuse(400, 'Only shelf books can be sent to the Kindle');
+    if (library.id !== local.shelfId) throw refuse(400, 'Book files are only kept for the main shelf');
+    const found = local.readBookFile(itemId);
+    if (!found) throw refuse(404, 'The book file is missing from the shelf');
+    // Converted before the USB lock: it can take a while for a big book.
+    const frontPage = readStoryGraphPrefs().cardOnSend ? await storygraph.cardFor(found.item).then(card => cardPage(found.item, card)).catch(() => null) : null;
+    const file = await toKindle({ fileName: found.item.fileName || `${found.item.id}.epub`, bytes: found.buffer, item: found.item, frontPage });
+    const { result, item, rescan } = await withMtpLock(async () => {
+      const uploaded = await kindle.uploadBookToKindle({ filename: file.filename, bytes: new Uint8Array(file.bytes) });
+      // Marked before the scan, so the scan can tell which shelf book this is.
+      const marked = store.updateItem(library.id, found.item.id, {
+        sync: { status: 'sent', at: new Date().toISOString(), verified: Boolean(uploaded.verified), filename: uploaded.filename },
+      });
+      return { result: uploaded, item: marked, rescan: await rescanKindle() };
+    });
+    return {
+      result,
+      item,
+      kindle: rescan.library ? libraryPayload(rescan.library, true) : null,
+      warning: rescan.error ? `Sent, but the Kindle list could not be refreshed: ${rescan.error}` : '',
+    };
+  }
+
+  // Move out: copy a shelf book onto the Kindle.
   app.post('/api/v1/libraries/:libraryId/items/:itemId/send', async (req, res) => {
-    const library = store.get(req.params.libraryId);
-    if (!library) return res.status(404).json({ error: 'Library not found' });
-    if (library.kind !== 'local') return res.status(400).json({ error: 'Only shelf books can be sent to the Kindle' });
-    if (library.id !== local.shelfId) return res.status(400).json({ error: 'Book files are only kept for the main shelf' });
-    const found = local.readBookFile(req.params.itemId);
-    if (!found) return res.status(404).json({ error: 'The book file is missing from the shelf' });
-    try {
-      // Converted before the USB lock: it can take a while for a big book.
-      const file = await toKindle({ fileName: found.item.fileName || `${found.item.id}.epub`, bytes: found.buffer, item: found.item });
-      const { result, item, rescan } = await withMtpLock(async () => {
-        const uploaded = await kindle.uploadBookToKindle({ filename: file.filename, bytes: new Uint8Array(file.bytes) });
-        // Marked before the scan, so the scan can tell which shelf book this is.
-        const marked = store.updateItem(library.id, found.item.id, {
-          sync: { status: 'sent', at: new Date().toISOString(), verified: Boolean(uploaded.verified), filename: uploaded.filename },
-        });
-        return { result: uploaded, item: marked, rescan: await rescanKindle() };
-      });
-      return res.json({
-        result,
-        item,
-        kindle: rescan.library ? libraryPayload(rescan.library, true) : null,
-        warning: rescan.error ? `Sent, but the Kindle list could not be refreshed: ${rescan.error}` : '',
-      });
-    } catch (error) {
-      return res.status(500).json({ error: error.message });
-    }
+    try { return res.json(await sendShelfItem(req.params.libraryId, req.params.itemId)); }
+    catch (error) { return res.status(error.status || 500).json({ error: error.message }); }
   });
+
 
   // Remove a book file from the Kindle. The shelf (if it has the book) is untouched.
   app.delete('/api/v1/libraries/:libraryId/items/:itemId/device', async (req, res) => {
@@ -874,9 +927,10 @@ export function createApp(options = {}) {
   app.use('/api/v2/metadata', createMetadataRouter({ store, service: settings.metadata }));
   app.use('/api/v1/settings', createSettingsRouter(settings, { local }));
   app.get('/api/v1/covers', createCoverHandler(settings.caches.covers));
-  app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, comics, searches: settings.caches.searches, lock: withMtpLock, upload: kindle.uploadBookToKindle, toKindle }));
+  app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, comics, searches: settings.caches.searches, lock: withMtpLock, upload: kindle.uploadBookToKindle, toKindle, onStoryGraph: () => storyGraphSoon(2000), onShelfChange: () => storyGraphSoon() }));
+  app.use('/api/v1/storygraph', createStoryGraphRouter({ shelf: storygraph, store, cache: createDiskCache(path.join(DATA_DIR, 'cache', 'storygraph-browse'), { maxBytes: 5 * 1024 * 1024 }) }));
 
-  return { app, store, jobs, dataDir: DATA_DIR, security, withMtpLock };
+  return { app, store, jobs, dataDir: DATA_DIR, security, withMtpLock, startStoryGraph };
 }
 
 function isMainModule() {
@@ -889,7 +943,8 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
-  const { app, store, security } = createApp();
+  const { app, store, security, startStoryGraph } = createApp();
+  startStoryGraph();
   const server = app.listen(PORT, security.host, () => {
     const state = store.read();
     const shownHost = security.host.includes(':') ? `[${security.host}]` : security.host;

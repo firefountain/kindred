@@ -16,6 +16,7 @@ import { useLibrary } from './composables/useLibrary.js';
 import { useReading } from './composables/useReading.js';
 import { changedFields, isKindleFolder, isOnKindle, isOnShelf, kindleCopy, plural } from './library/books.js';
 import * as libraryApi from './api/library.js';
+import { getStoryGraphForItem } from './api/storygraph.js';
 
 const {
   items, shelves, activeLibraryId, activeLibrary, device, kindleLibrary, kindleItems,
@@ -308,6 +309,25 @@ async function findDetails() {
   }
 }
 
+// StoryGraph's moods, pace and warnings for the open book, looked up now.
+const askingStoryGraph = ref(false);
+async function findOnStoryGraph() {
+  if (!selected.value || askingStoryGraph.value) return;
+  const itemId = selected.value.id;
+  const libraryId = editingLibraryId.value;
+  askingStoryGraph.value = true;
+  try {
+    const { item } = await getStoryGraphForItem(libraryId, itemId);
+    replaceVisibleItem(item, libraryId);
+    if (isStillEditing(itemId, libraryId) && !changes.value) setSelected(item);
+    scanMessage.value = `Found “${item.title}” on StoryGraph.`;
+  } catch (error) {
+    fail(error.message);
+  } finally {
+    askingStoryGraph.value = false;
+  }
+}
+
 async function addBooks(event) {
   const files = [...(event.target.files || [])];
   event.target.value = '';
@@ -398,6 +418,8 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     @save="save"
     @undo="selected = clone(saved)"
     @find="findDetails"
+    @storygraph="findOnStoryGraph"
+    :asking-story-graph="askingStoryGraph"
     @compare="compare"
     @send="sendBooks([saved], editingLibraryId)"
     @delete-from-kindle="deleteFromKindle([openKindleCopy])"
