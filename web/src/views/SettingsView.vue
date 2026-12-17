@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { KButton } from '@kindred/ui';
 import { checkSources, clearCache, forgetStoreKey, forgetStoryGraphCookies, forgetUsenetKey, getSettings, getStoreStatus, getStoryGraphStatus, getUsenetStatus, hideSuggestion, importStoryGraphCookies, moveBooksFolder, openStoryGraphSignIn, saveSettings, saveStoreKey, saveStoryGraphCookies, saveUsenetKey } from '../api/settings.js';
 import { ago, formatBytes, plural } from '../library/books.js';
-import { fillFromStoryGraph, getStoryGraphShelfStatus, syncStoryGraph } from '../api/storygraph.js';
+import { fillFromStoryGraph, getStoryGraphPrefs, getStoryGraphShelfStatus, saveStoryGraphPrefs, syncStoryGraph } from '../api/storygraph.js';
 import { saveTheme, savedTheme } from '../library/theme.js';
 
 const THEMES = [['system', 'Same as this computer'], ['light', 'Light'], ['dark', 'Dark']];
@@ -76,6 +76,10 @@ async function readShelfSync() {
   } catch { sgShelf.value = null; }
 }
 onMounted(readShelfSync);
+// Kindred's own StoryGraph choices.
+const sgPrefs = ref(null);
+onMounted(async () => { sgPrefs.value = await getStoryGraphPrefs().catch(() => null); });
+async function flipPref(key) { sgPrefs.value = await saveStoryGraphPrefs({ [key]: !sgPrefs.value[key] }); }
 onBeforeUnmount(() => clearTimeout(sgWatch));
 const startSync = () => run('storygraph', async () => { sgShelf.value = await syncStoryGraph(); readShelfSync(); });
 const lookAgain = () => run('storygraph', async () => { sgShelf.value = await fillFromStoryGraph(true); readShelfSync(); });
@@ -188,7 +192,7 @@ onMounted(load);
       </section>
 
       <section aria-labelledby="set-storygraph">
-        <header><h2 id="set-storygraph">StoryGraph</h2><p class="k-muted">Adds StoryGraph's description, genres, series, moods, pace, content warnings and similar books when Kindred finds details for a book.</p>
+        <header><h2 id="set-storygraph">StoryGraph</h2><p class="k-muted">Adds StoryGraph's description, genres, series, moods, pace, what’s in each book and similar books when Kindred finds details for a book.</p>
           <p class="k-muted">StoryGraph only lets a real browser in. Sign in to StoryGraph in Chrome, Brave, Edge, Arc or Firefox, and Kindred borrows that browser's cookies. They stay on this computer. Safari can't be read.</p>
         </header>
         <div class="body">
@@ -208,6 +212,10 @@ onMounted(load);
               <div class="key">
                 <KButton :working="sgShelf.sync.running" :disabled="Boolean(busy) || sgShelf.fill.running || sgShelf.sync.running" @click="startSync">{{ sgShelf.sync.running ? 'Syncing' : 'Sync now' }}</KButton>
                 <KButton variant="ghost" :disabled="Boolean(busy) || sgShelf.fill.running" @click="lookAgain">Look up missing books again</KButton>
+              </div>
+              <div v-if="sgPrefs" class="sg-prefs">
+                <label><input type="checkbox" :checked="sgPrefs.cardOnSend" @change="flipPref('cardOnSend')"> Put a page of what StoryGraph readers say at the front of books sent to the Kindle</label>
+                <label><input type="checkbox" :checked="sgPrefs.autoSendUpNext" @change="flipPref('autoSendUpNext')"> When you finish a book, send the next Up Next book to the Kindle if it is plugged in</label>
               </div>
             </div>
             <details v-if="!storygraph.configured">
@@ -307,4 +315,7 @@ summary { min-height: 44px; line-height: 44px; font-weight: 600; cursor: pointer
 .clear { align-self: flex-start; }
 .files p:empty { display: none; }
 .k-data { overflow-wrap: anywhere; }
+.sg-prefs { display: grid; gap: 8px; margin-top: 14px; font-size: 14px; }
+.sg-prefs label { display: flex; align-items: flex-start; gap: 8px; }
+.sg-prefs input { margin-top: 3px; accent-color: var(--k-ink); }
 </style>

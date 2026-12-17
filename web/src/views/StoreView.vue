@@ -1,9 +1,9 @@
 <script setup>
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { KBookCover, KButton, KEmptyState } from '@kindred/ui';
 import { authorsLine, ago, formatBytes, plural } from '../library/books.js';
-import { discoverOnStoryGraph, getStoryGraphMoods, getStoryGraphShelfStatus, peekStoryGraph, wantOnStoryGraph } from '../api/storygraph.js';
+import { discoverOnStoryGraph, getPopular, getStoryGraphMoods, getStoryGraphShelfStatus, peekStoryGraph, wantOnStoryGraph } from '../api/storygraph.js';
 
 const props = defineProps({ shelfItems: { type: Array, required: true }, find: { type: String, default: '' } });
 // `arrived` fires once a download has landed, so the shelf can be reloaded.
@@ -46,6 +46,21 @@ const sgChoices = ref({ moods: [], paces: [], genres: [] });
 const wantMoods = ref([]);
 const wantPaces = ref([]);
 const wantGenre = ref('');
+const wantLength = ref('');
+const wantType = ref('');
+const skipSeries = ref(false);
+const skipToRead = ref(false);
+const anyFilter = computed(() => wantMoods.value.length || wantPaces.value.length || wantGenre.value || wantLength.value || wantType.value);
+// Before any search: what is popular on StoryGraph this week, in your moods' order.
+const popular = ref([]);
+const popularBusy = ref(false);
+async function loadPopular() {
+  if (popular.value.length || popularBusy.value) return;
+  popularBusy.value = true;
+  try { popular.value = (await getPopular()).books; } catch { /* optional */ } finally { popularBusy.value = false; }
+}
+watch(() => mode.value, value => { if (value === 'mood') loadPopular(); });
+const listed = computed(() => (moodResults.value.length ? moodResults.value : popular.value));
 const moodResults = ref([]);
 const moodBusy = ref(false);
 const moodProblem = ref('');
@@ -67,13 +82,13 @@ const moodPage = ref(1);
 const moreBusy = ref(false);
 const moodEnd = ref(false);
 async function findByMood(more = false) {
-  if (moodBusy.value || moreBusy.value || (!wantMoods.value.length && !wantPaces.value.length && !wantGenre.value)) return;
+  if (moodBusy.value || moreBusy.value || !anyFilter.value) return;
   const busy = more ? moreBusy : moodBusy;
   busy.value = true;
   moodProblem.value = '';
   const page = more ? moodPage.value + 1 : 1;
   try {
-    const { books } = await discoverOnStoryGraph({ moods: wantMoods.value, paces: wantPaces.value, genres: wantGenre.value ? [wantGenre.value] : [], page });
+    const { books } = await discoverOnStoryGraph({ moods: wantMoods.value, paces: wantPaces.value, genres: wantGenre.value ? [wantGenre.value] : [], page, length: wantLength.value, type: wantType.value, skipSeries: skipSeries.value, skipToRead: skipToRead.value });
     const seen = new Set(more ? moodResults.value.map(book => book.id) : []);
     const fresh = books.filter(book => !seen.has(book.id));
     moodResults.value = more ? [...moodResults.value, ...fresh] : fresh;
@@ -282,17 +297,29 @@ onBeforeUnmount(stopPolling);
         <div class="choice">
           <label class="label" for="mood-genre">Genre</label>
           <select id="mood-genre" v-model="wantGenre" class="k-input genre"><option value="">Any</option><option v-for="genre in sgChoices.genres" :key="genre" :value="genre">{{ genre }}</option></select>
-          <KButton variant="primary" :working="moodBusy" :disabled="!wantMoods.length && !wantPaces.length && !wantGenre" @click="findByMood()">{{ moodBusy ? 'Looking. StoryGraph is slow, about ten seconds' : 'Find books' }}</KButton>
+          <label class="label" for="mood-length">Length</label>
+          <select id="mood-length" v-model="wantLength" class="k-input genre"><option value="">Any</option><option value="short">Under 300 pages</option><option value="mid">300 to 499 pages</option><option value="long">500 pages or more</option></select>
+          <label class="label" for="mood-type">Kind</label>
+          <select id="mood-type" v-model="wantType" class="k-input genre"><option value="">Both</option><option value="fiction">Fiction</option><option value="nonfiction">Nonfiction</option></select>
+        </div>
+        <div class="choice">
+          <label class="tick"><input v-model="skipSeries" type="checkbox"> Leave out books in a series</label>
+          <label class="tick"><input v-model="skipToRead" type="checkbox"> Leave out my To-Read pile</label>
+          <KButton variant="primary" :working="moodBusy" :disabled="!anyFilter" @click="findByMood()">{{ moodBusy ? 'Looking. StoryGraph is slow, about ten seconds' : 'Find books' }}</KButton>
         </div>
         <p v-if="moodProblem" class="k-alarm" role="alert">{{ moodProblem }}</p>
-        <ul v-if="moodResults.length" class="results">
-          <li v-for="book in moodResults" :key="book.id">
+        <h2 v-if="!moodResults.length && (popular.length || popularBusy)" class="pile-title">Popular on StoryGraph this week</h2>
+        <p v-if="!moodResults.length && popularBusy" class="k-muted" role="status">Loading what is popular. About ten seconds.</p>
+        <p v-else-if="!moodResults.length && popular.length" class="k-muted">The ones in your moods come first.</p>
+        <ul v-if="listed.length" class="results">
+          <li v-for="book in listed" :key="book.id">
             <span class="thumb"><KBookCover :src="book.coverUrl" thumb /></span>
             <div class="what">
               <h2><a class="k-book-title" :href="book.url" target="_blank" rel="noopener">{{ book.title }}</a></h2>
               <p>{{ authorsLine(book) }}</p>
               <p class="sg-chips"><span v-for="mood in book.moods" :key="mood">{{ mood }}</span><span v-if="book.pace" class="pace">{{ book.pace }}-paced</span><span v-for="tag in book.tags.filter(tag => !/^(non-?)?fiction$/i.test(tag)).slice(0, 3)" :key="tag" class="tag">{{ tag }}</span></p>
               <p class="k-data k-muted">{{ [book.year, book.pages && `${book.pages} pages`].filter(Boolean).join(' · ') }}</p>
+              <p v-if="book.why && !moodResults.length" class="k-muted small">{{ book.why }}</p>
             </div>
             <div class="add stack">
               <p v-if="book.owned" class="k-muted">On your shelf</p>
@@ -336,7 +363,7 @@ onBeforeUnmount(stopPolling);
           <p class="k-book-title">{{ peek.title }}<span v-if="peek.series" class="k-muted"> · {{ peek.series }}{{ peek.seriesIndex ? ` #${peek.seriesIndex}` : '' }}</span></p>
           <p class="small">{{ authorsLine(peek) }}<span v-if="peek.rating"> · {{ peek.rating.toFixed(2) }} stars<span v-if="peek.reviews" class="k-muted"> from {{ peek.reviews.toLocaleString() }}</span></span><span v-if="peek.pages"> · {{ peek.pages }} pages</span></p>
           <p class="sg-chips"><span v-for="entry in peek.moods" :key="entry.mood">{{ entry.mood }} {{ entry.percent }}%</span><span v-if="peek.pace" class="pace">{{ peek.pace }}-paced</span><span v-for="tag in peek.tags.slice(0, 3)" :key="tag" class="tag">{{ tag }}</span></p>
-          <p v-if="peek.warnings.length" class="k-muted small">Graphic: {{ peek.warnings.join(', ') }}</p>
+          <p v-if="peek.warnings.length" class="k-muted small">A lot of: {{ peek.warnings.join(', ') }}</p>
           <a :href="peek.url" target="_blank" rel="noopener" class="small">Open on StoryGraph</a>
         </div>
       </aside>
@@ -379,6 +406,8 @@ onBeforeUnmount(stopPolling);
 .chip { padding: 5px 12px; border: 1px solid var(--k-line); border-radius: 99px; background: none; font-size: 13px; text-transform: capitalize; }
 .chip[aria-pressed="true"] { border-color: var(--k-ink); background: var(--k-ink); color: var(--k-screen); }
 .genre { width: auto; min-width: 180px; text-transform: capitalize; }
+.tick { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.tick input { accent-color: var(--k-ink); }
 .choice .k-button { margin-left: auto; }
 .sg-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .sg-chips span { padding: 1px 8px; border-radius: 99px; background: var(--k-line); font-size: 12px; text-transform: capitalize; }

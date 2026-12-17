@@ -1,12 +1,12 @@
-import { parseBookHtml, parseSearchHtml, parseSimilarHtml } from './parse.js';
+import { parseBookHtml, parseChallenge, parseSearchHtml, parseSimilarHtml, parseStats, stripTags } from './parse.js';
 
 export const BASE = 'https://app.thestorygraph.com';
 // Cloudflare ties cf_clearance to the browser that earned it, so the browser's
 // own user agent is used when it is known. This one is for pasted cookies.
 export const FALLBACK_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const ID = /^[a-f0-9-]{36}$/i;
-export const LISTS = ['to-read', 'currently-reading', 'books-read', 'did-not-finish'];
-export const STATUSES = ['to-read', 'currently-reading', 'read', 'did-not-finish'];
+export const LISTS = ['to-read', 'currently-reading', 'books-read', 'did-not-finish', 'owned-books'];
+export const STATUSES = ['to-read', 'currently-reading', 'read', 'did-not-finish', 'paused'];
 export const MOODS = ['adventurous', 'challenging', 'dark', 'emotional', 'funny', 'hopeful', 'informative', 'inspiring', 'lighthearted', 'mysterious', 'reflective', 'relaxing', 'sad', 'tense'];
 
 /** Rails' JS responses carry their HTML as an escaped string. */
@@ -25,6 +25,8 @@ export function readProgress(html = '') {
   const total = value('book_num_of_pages');
   return { percent: percent ? percent / 100 : total && pages ? pages / total : 0 };
 }
+
+const decodeEntities = value => String(value).replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 
 export function cleanCookie(input = '') {
   return String(input).replace(/^cookie:\s*/i, '').replace(/\s*\n\s*/g, ' ').trim();
@@ -94,8 +96,131 @@ export function createStoryGraphProvider(options = {}) {
     return genreIds;
   }
 
+  /** POSTs like Rails' remote links and buttons do: with the page's form token. */
+  async function post(path, { from = '/', body = {} } = {}) {
+    const page = await get(from);
+    const token = page.match(/<meta name="csrf-token" content="([^"]+)"/)?.[1];
+    if (!token) throw new Error('StoryGraph did not offer a form token. Sign in again.');
+    return get(path, {
+      method: 'POST',
+      accept: 'text/javascript, application/javascript, text/vnd.turbo-stream.html, text/html',
+      headers: { 'X-CSRF-Token': token, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ authenticity_token: token, ...body }).toString(),
+    });
+  }
+
   return {
     id: 'storygraph',
+    /**
+     * StoryGraph's short "who is this for" line, and the one for this reader
+     * when StoryGraph has worked it out (it needs books marked read, with stars).
+     * Asking for the personal one also asks StoryGraph to work it out, so callers
+     * should not ask often.
+     */
+    async preview(id, { personal = false } = {}) {
+      if (!ID.test(String(id))) throw new Error('Invalid StoryGraph id');
+      const page = await get(`/books/${id}`);
+      const user = page.match(/personalized-preview\.turbo_stream\?[^"]*user_id=([a-f0-9-]{36})/)?.[1];
+      if (!user) return { general: '', personal: '' };
+      const read = async mine => {
+        const stream = await get(`/personalized-preview.turbo_stream?book_id=${id}&personalized=${mine}&user_id=${user}`, { accept: 'text/vnd.turbo-stream.html' }).catch(() => '');
+        const html = stream.match(/<template>([\s\S]*?)<\/template>/)?.[1] || stream;
+        const line = stripTags(html.replace(/<button[\s\S]*?<\/button>/gi, ' '));
+        const half = line.slice(0, Math.ceil(line.length / 2)).trim();
+        return line === `${half} ${half}` ? half : line; // the frame repeats its text for small screens
+      };
+      const general = await read(false);
+      let mine = personal ? await read(true) : '';
+      if (/not yet been processed|sent for reprocessing/i.test(mine)) mine = '';
+      return { general, personal: mine };
+    },
+    async markOwned(id) {
+      if (!ID.test(String(id))) throw new Error('Invalid StoryGraph id');
+      await post(`/mark-as-owned?book_id=${id}`, { from: `/books/${id}` });
+      return { id, owned: true };
+    },
+    /** Adds a To-Read book to the Up Next queue (StoryGraph allows five). */
+    async addUpNext(id) {
+      if (!ID.test(String(id))) throw new Error('Invalid StoryGraph id');
+      const answer = await post(`/add-to-up-next?book_id=${id}`, { from: `/books/${id}` });
+      if (/limit of 5 reached/i.test(answer) && !/Remove from Up Next/i.test(answer)) throw new Error('Your StoryGraph Up Next queue is full (five books).');
+      return { id };
+    },
+    /** Every book in a series, with its number when it has one. */
+    async series(seriesId) {
+      if (!/^\d+$/.test(String(seriesId))) throw new Error('Invalid StoryGraph series');
+      return parseSimilarHtml(await get(`/series/${seriesId}`)).map(book => ({ ...book, url: `${BASE}/books/${book.id}` }));
+    },
+    /** The reader's stats charts for a year, or all time with year 0. */
+    async stats(username, year = 0) {
+      return parseStats(await get(`/stats/${encodeURIComponent(username)}?year=${Number(year) || 0}`));
+    },
+    /**
+     * Stars (0.25 to 5) and an optional review for a book marked read. Kindred
+     * fills StoryGraph's own review form, whatever its fields are called.
+     */
+    async review(id, { rating, text = '' }) {
+      if (!ID.test(String(id))) throw new Error('Invalid StoryGraph id');
+      const html = await get(`/reviews/new?book_id=${id}`);
+      const form = [...html.matchAll(/<form[^>]*action="([^"]+)"[^>]*>([\s\S]*?)<\/form>/g)].find(match => /rating/i.test(match[2]));
+      if (!form) throw new Error('StoryGraph only takes a review once the book is marked read there.');
+      const fields = {};
+      for (const input of form[2].matchAll(/<input[^>]*>/g)) {
+        const name = input[0].match(/name="([^"]+)"/)?.[1];
+        if (!name || /authenticity_token/.test(name)) continue;
+        const type = input[0].match(/type="([^"]+)"/)?.[1] || 'text';
+        if (type === 'hidden') fields[name] = decodeEntities(input[0].match(/value="([^"]*)"/)?.[1] || '');
+      }
+      const ratingName = form[2].match(/name="([^"]*rating[^"]*)"/i)?.[1];
+      const textName = form[2].match(/<textarea[^>]*name="([^"]+)"/i)?.[1] || form[2].match(/name="([^"]*(?:review|body|content|text)[^"]*)"/i)?.[1];
+      if (!ratingName) throw new Error('StoryGraph changed its review form; Kindred could not find the stars.');
+      fields[ratingName] = String(rating);
+      if (textName && text) fields[textName] = text;
+      await post(form[1].replace(/&amp;/g, '&'), { from: `/reviews/new?book_id=${id}`, body: fields });
+      return { id, rating };
+    },
+    async setFavorite(id, on = true) {
+      if (!ID.test(String(id))) throw new Error('Invalid StoryGraph id');
+      await post(`/favorites/${on ? 'add' : 'remove'}/${id}?from_book_page=true`, { from: `/books/${id}` });
+      return { id, favorite: on };
+    },
+    /** Replaces your own StoryGraph tags on a book. */
+    async setTags(id, tags = []) {
+      if (!ID.test(String(id))) throw new Error('Invalid StoryGraph id');
+      const body = new URLSearchParams({ book_id: id, commit: 'Update' });
+      if (!tags.length) body.append('user_tags[]', '');
+      for (const tag of tags) body.append('user_tags[]', String(tag).trim().toLowerCase());
+      const page = await get(`/books/${id}`);
+      const token = page.match(/<meta name="csrf-token" content="([^"]+)"/)?.[1];
+      if (!token) throw new Error('StoryGraph did not offer a form token. Sign in again.');
+      body.set('authenticity_token', token);
+      await get('/update-book-user-tags', {
+        method: 'POST',
+        accept: 'text/javascript, application/javascript, text/html',
+        headers: { 'X-CSRF-Token': token, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      });
+      return { id, tags };
+    },
+    async challenge(username) {
+      return parseChallenge(await get(`/reading_challenges/dashboard/${encodeURIComponent(username)}`));
+    },
+    async setGoal(books) {
+      const goal = Math.round(Number(books));
+      if (!(goal >= 1 && goal <= 100000)) throw new Error('Pick a goal from 1 book up.');
+      await post('/reading_goals', { from: '/reading_goals/new', body: { 'reading_goal[goal]': String(goal), 'reading_goal[progress_updates]': '1' } });
+      return { goal };
+    },
+    /** An author's books, a page of ten at a time, in StoryGraph's (alphabetical) order. */
+    async authorBooks(authorId, { page = 1 } = {}) {
+      if (!ID.test(String(authorId))) throw new Error('Invalid StoryGraph author');
+      const html = await get(`/authors/${authorId}${page > 1 ? `?page=${page}` : ''}`);
+      return { books: parseSimilarHtml(html).map(book => ({ ...book, url: `${BASE}/books/${book.id}` })), more: new RegExp(`/authors/${authorId}\\?page=${page + 1}`).test(html) };
+    },
+    async editions(id) {
+      if (!ID.test(String(id))) throw new Error('Invalid StoryGraph id');
+      return parseSimilarHtml(await get(`/books/${id}/editions`));
+    },
     async genres() { return [...(await genres()).keys()]; },
     /** Whether the cookies still get past Cloudflare, and whether they are signed in. */
     async check() {
@@ -197,8 +322,13 @@ export function createStoryGraphProvider(options = {}) {
      * Books for moods, paces and genres, as StoryGraph's "Browse" filters give
      * them. The answer is HTML inside a script, so it is unwrapped first.
      */
-    async discover({ moods = [], paces = [], genres = [], all = true, page = 1 } = {}) {
+    async discover({ moods = [], paces = [], genres = [], all = true, page = 1, length = '', type = '', skipSeries = false, skipToRead = false } = {}) {
       const query = new URLSearchParams();
+      const LENGTHS = { short: 'number_of_pages_less_300', mid: 'number_of_pages_300_to_499', long: 'number_of_pages_500_plus' };
+      if (LENGTHS[length]) query.set(LENGTHS[length], 'true');
+      if (type === 'fiction' || type === 'nonfiction') query.set(`type_${type}`, 'true');
+      if (skipSeries) query.set('dont_show_series_books', 'true');
+      if (skipToRead) query.set('dont_show_to_read_books', 'true');
       for (const mood of moods) if (MOODS.includes(mood)) query.set(`mood_${mood}`, 'true');
       query.set('moods_and_or', all ? 'and' : 'or');
       for (const pace of paces) if (['slow', 'medium', 'fast'].includes(pace)) query.set(`pace_${pace}`, 'true');
@@ -209,6 +339,7 @@ export function createStoryGraphProvider(options = {}) {
         if (id) query.append('genres_include[]', id);
       }
       if (page > 1) query.set('page', String(page));
+      query.set('last_sort', 'Popular this week'); // the form's own default; without it StoryGraph sorts by last updated
       query.set('commit', 'Filter');
       const script = await get(`/filter?${query}`, { accept: 'text/javascript, application/javascript', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
       return parseSimilarHtml(unwrapScript(script)).map(book => ({ ...book, url: `${BASE}/books/${book.id}` }));

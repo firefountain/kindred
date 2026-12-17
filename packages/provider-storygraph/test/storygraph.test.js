@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createStoryGraphProvider, toMetadataCandidate, cleanCookie, isChallenge, isSignedIn, bestResult } from '../src/index.js';
-import { parseBookHtml, parseSearchHtml, parseInsights, parseWarnings, parseSimilarHtml } from '../src/parse.js';
+import { parseBookHtml, parseSearchHtml, parseInsights, parseWarnings, parseSimilarHtml, parseStats } from '../src/parse.js';
 
 const ID = '22cb5e31-7e62-4d6a-a11e-9c6d7c8016e2';
 
@@ -113,7 +113,7 @@ test('reads similar books once each', () => {
   assert.equal(books.length, 2);
   assert.deepEqual(books[0], {
     id: 'f576dab9-6aa1-4a12-ae0b-34aaf63cc5fc', title: 'The Mist', authors: ['Stephen King'],
-    coverUrl: 'https://cdn.test/The Mist.jpg', pages: 230, year: 1980,
+    coverUrl: 'https://cdn.test/The Mist.jpg', pages: 230, isbn: '', format: '', year: 1980,
     tags: ['Horror'], moods: ['dark', 'tense'], pace: 'medium',
   });
 });
@@ -182,4 +182,24 @@ test('reads every content warning with its count under its own severity', () => 
     moderate: [{ name: 'Addiction', count: 1 }, { name: 'Rape', count: 1 }],
     minor: [{ name: 'Cannibalism', count: 1 }],
   });
+});
+
+test('reads stats charts once each, and series numbers from book panes', () => {
+  const chart = (id, data, dark = '') => `<script>(function() { var createChart = function() { new Chartkick["PieChart"]("chart-${id}", ${JSON.stringify(data)}, {${dark}"library":{"accessibility":{"description":"Pie chart showing moods of books read in 2026. The data are as follows: ."}}}); }; })();</script>`;
+  const stats = parseStats(`${chart(1, [['dark', 3], ['funny', 1]])}${chart(2, [['dark', 3]], '"colors":[],')}<p>Current streak</p><p>4</p><p>Longest streak</p><p>9</p>`);
+  assert.equal(stats.charts.length, 1);
+  assert.equal(stats.charts[0].title, 'moods · 2026');
+  assert.deepEqual(stats.charts[0].data, [['dark', 3], ['funny', 1]]);
+  assert.deepEqual(stats.streak, { current: 4, longest: 9 });
+  const pane = `<div class="book-pane break-words" id="book_22cb5e31-7e62-4d6a-a11e-9c6d7c8016e2"><p><a href="/series/121452">The Rising</a> <a href="/series/121452">#2</a></p><h3><a href="/books/22cb5e31-7e62-4d6a-a11e-9c6d7c8016e2">City of the Dead</a></h3><a href="/authors/x">Brian Keene</a></div>`;
+  const [book] = parseSimilarHtml(pane);
+  assert.equal(book.series, 'The Rising');
+  assert.equal(book.seriesIndex, 2);
+  assert.equal(book.seriesId, '121452');
+});
+
+test('reads the reading goal', async () => {
+  const { parseChallenge } = await import('../src/parse.js');
+  assert.deepEqual(parseChallenge('<p>You have read <a>3 books</a> this year.</p>'), { read: 3, goal: null, ahead: null, onTrack: false });
+  assert.deepEqual(parseChallenge('<p>3/30 books</p><p>2 books ahead</p>'), { read: 3, goal: 30, ahead: 2, onTrack: false });
 });

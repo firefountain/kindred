@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { KButton, KEmptyState } from '@kindred/ui';
 import SuggestionGrid from '../components/SuggestionGrid.vue';
 import { getSuggestions } from '../api/library.js';
-import { getStoryGraphForYou } from '../api/storygraph.js';
+import { getFromYourAuthors, getSeriesGaps, getStoryGraphForYou } from '../api/storygraph.js';
 import { plural } from '../library/books.js';
 
 const emit = defineEmits(['store', 'settings']);
@@ -49,7 +49,23 @@ const tasteLine = computed(() => {
     : `From ${plural(taste.books, 'book')} you are reading; finished books will count for more.`;
   return `${moods[0].toUpperCase()}${moods.slice(1)}${pace ? `, mostly ${pace}-paced` : ''}. ${from}`;
 });
-onMounted(() => { load(true); loadMoods(); });
+// Series you have started: the books before your last one that you lack, and the one after.
+const seriesBooks = ref([]);
+async function loadSeries() {
+  const series = (await getSeriesGaps().catch(() => null))?.series || [];
+  seriesBooks.value = series.flatMap(entry => [
+    ...entry.missing.map(book => ({ ...book, why: `#${book.seriesIndex} of ${entry.series}. You have ${entry.have.map(index => `#${index}`).join(', ')}` })),
+    ...(entry.next ? [{ ...entry.next, why: `Next in ${entry.series}, #${entry.next.seriesIndex}` }] : []),
+  ]);
+}
+// Books by authors you own that you do not have yet, newest first.
+const authorBooks = ref([]);
+const authorsLoading = ref(true);
+async function loadAuthors() {
+  authorBooks.value = ((await getFromYourAuthors().catch(() => null))?.books || []).map(book => ({ ...book, why: `By ${book.why}` }));
+  authorsLoading.value = false;
+}
+onMounted(() => { load(true); loadMoods(); loadSeries(); loadAuthors(); });
 onBeforeUnmount(() => { gone = true; clearTimeout(timer); });
 </script>
 
@@ -65,6 +81,14 @@ onBeforeUnmount(() => { gone = true; clearTimeout(timer); });
         <p class="k-muted lead" role="status">{{ moodPicks.loading ? 'Reading the moods of your books on StoryGraph. The first time takes a little while.' : tasteLine }}</p>
         <p v-if="moodPicks.error" class="k-alarm" role="alert">{{ moodPicks.error }} <KButton variant="ghost" @click="loadMoods">Try again</KButton></p>
         <SuggestionGrid v-if="moodPicks.books.length" :books="moodPicks.books" byline @store="query => emit('store', query)" />
+      </section>
+      <section v-if="seriesBooks.length" aria-labelledby="series-title">
+        <h2 id="series-title">Series to carry on</h2>
+        <SuggestionGrid :books="seriesBooks" byline @store="query => emit('store', query)" />
+      </section>
+      <section v-if="authorBooks.length" aria-labelledby="authors-title">
+        <h2 id="authors-title">More from your authors</h2>
+        <SuggestionGrid :books="authorBooks" byline @store="query => emit('store', query)" />
       </section>
       <section v-for="group in groups" :key="group.title">
         <h2>{{ group.title }}</h2>

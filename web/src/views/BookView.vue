@@ -4,6 +4,8 @@ import { ChevronLeft } from 'lucide-vue-next';
 import { KBookCover, KButton, KPairMark } from '@kindred/ui';
 import ReadingBar from '../components/ReadingBar.vue';
 import SuggestionGrid from '../components/SuggestionGrid.vue';
+import RatePrompt from '../components/RatePrompt.vue';
+import { getSeriesGaps, getStoryGraphPreview, setFavorite, setMyTags, setUpNext } from '../api/storygraph.js';
 import { getRecommendations, getStorygraphSimilar } from '../api/library.js';
 import { useReading } from '../composables/useReading.js';
 import { STATUS_LABEL } from '../library/storygraph.js';
@@ -66,6 +68,52 @@ const paragraphs = computed(() => String(props.item.description || '').split(/\n
 const longDescription = computed(() => paragraphs.value.length > 3 || String(props.item.description || '').length > 700);
 const descriptionOpen = ref(false);
 watch(() => props.saved.id, () => { descriptionOpen.value = false; });
+// StoryGraph's "who is this for" line; yours once it knows what you like.
+const preview = ref(null);
+const seriesGap = ref(null);
+const inUpNext = ref(false);
+const upNextBusy = ref(false);
+watch(() => [props.saved.id, props.saved.storygraphId], async ([id, storygraphId]) => {
+  preview.value = null;
+  seriesGap.value = null;
+  inUpNext.value = Boolean(props.saved.upNext);
+  if (!storygraphId) return;
+  const [answer, gaps] = await Promise.all([
+    getStoryGraphPreview(props.libraryId, id).catch(() => null),
+    props.saved.storygraphSeriesId ? getSeriesGaps().catch(() => null) : null,
+  ]);
+  if (props.saved.id !== id) return;
+  preview.value = answer?.preview || null;
+  seriesGap.value = gaps?.series?.find(entry => entry.seriesId === props.saved.storygraphSeriesId) || null;
+}, { immediate: true });
+// Favourite and your own tags: kept here and on StoryGraph.
+const favorite = ref(false);
+const myTags = ref([]);
+const myTagInput = ref('');
+const mineBusy = ref(false);
+const mineProblem = ref('');
+watch(() => props.saved.id, () => {
+  favorite.value = Boolean(props.saved.storygraphFavorite);
+  myTags.value = [...(props.saved.myTags || [])];
+  myTagInput.value = '';
+  mineProblem.value = '';
+}, { immediate: true });
+async function mine(work) {
+  mineBusy.value = true;
+  mineProblem.value = '';
+  try { await work(); } catch (error) { mineProblem.value = error.message; } finally { mineBusy.value = false; }
+}
+const flipFavorite = () => mine(async () => { favorite.value = (await setFavorite(props.saved.id, !favorite.value)).favorite; });
+const saveMyTags = next => mine(async () => { myTags.value = (await setMyTags(props.saved.id, next)).tags; myTagInput.value = ''; });
+const addMyTag = () => { const tag = myTagInput.value.trim().toLowerCase(); if (tag && !myTags.value.includes(tag)) saveMyTags([...myTags.value, tag]); };
+async function flipUpNext() {
+  upNextBusy.value = true;
+  try { await setUpNext(props.saved.id, !inUpNext.value); inUpNext.value = !inUpNext.value; }
+  finally { upNextBusy.value = false; }
+}
+const finishedHere = computed(() => props.saved.storygraphId && (props.saved.storygraphRatePending || props.saved.storygraphRating || (progress.value?.status === 'finished' && props.saved.storygraphStatus === 'read')));
+const rateDone = ref(false);
+watch(() => props.saved.id, () => { rateDone.value = false; });
 const quickInsight = computed(() => {
   const data = props.saved.storygraph;
   if (!data) return '';
@@ -160,6 +208,8 @@ const scales = computed(() => {
 });
 // Most-reported first; a long list folds after the first few.
 const WARNINGS_SHOWN = 8;
+// How much of it readers said there is.
+const DEPTH = { graphic: 'A lot', moderate: 'Some', minor: 'In passing' };
 const warningGroups = computed(() => ['graphic', 'moderate', 'minor']
   .map(severity => {
     const items = [...(props.saved.storygraph?.warnings?.[severity] || [])].sort((left, right) => (right.count || 0) - (left.count || 0));
@@ -208,6 +258,17 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
           <p v-if="seriesLine" class="series">{{ seriesLine }}</p>
           <button v-if="quickInsight" type="button" class="insight-line" @click="showInsights">{{ quickInsight }}<span v-if="STATUS_LABEL[saved.storygraphStatus]"> · {{ STATUS_LABEL[saved.storygraphStatus] }} on StoryGraph</span></button>
           <p v-else-if="saved.type === 'book'" class="insight-line none">No StoryGraph moods yet. <KButton variant="ghost" :working="askingStoryGraph" @click="emit('storygraph')">{{ askingStoryGraph ? 'Looking' : 'Get from StoryGraph' }}</KButton></p>
+          <p v-if="preview?.personal || preview?.general" class="preview"><span class="k-muted">{{ preview.personal ? 'For you' : 'For readers' }}</span> {{ preview.personal || preview.general }} <span class="sgai" title="Written by SGAI, StoryGraph's own AI. It runs on StoryGraph; your reading data stays there.">SGAI</span></p>
+          <div v-if="seriesGap" class="gap">
+            <p><span class="k-muted">{{ seriesGap.series }}</span> You have {{ seriesGap.have.map(index => `#${index}`).join(', ') }} of {{ seriesGap.total }}.</p>
+            <ul>
+              <li v-for="book in [...seriesGap.missing, seriesGap.next].filter(Boolean)" :key="book.id">
+                <span>#{{ book.seriesIndex }} {{ book.title }}<span class="k-muted"> · {{ seriesGap.missing.includes(book) ? 'missing' : 'next' }}</span></span>
+                <KButton variant="ghost" @click="emit('store', `${book.title} ${book.authors?.[0] || ''}`.trim())">Find copies</KButton>
+              </li>
+            </ul>
+          </div>
+          <div v-if="finishedHere && !rateDone" class="rated"><RatePrompt :item="saved" @done="rateDone = true" /></div>
           <ul v-if="item.tags?.length" class="chips" aria-label="Tags"><li v-for="tag in item.tags" :key="tag">{{ tag }}</li></ul>
           <div v-if="paragraphs.length" class="description" :class="{ clamped: longDescription && !descriptionOpen }">
             <p v-for="(paragraph, index) in paragraphs" :key="index">{{ paragraph }}</p>
@@ -217,7 +278,18 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
           <dl v-if="facts.length" class="facts">
             <template v-for="[label, value, data] in facts" :key="label"><dt>{{ label }}</dt><dd :class="{ 'k-data': data }">{{ value }}</dd></template>
           </dl>
-          <KButton class="edit" @click="editing = true">Edit details</KButton>
+          <div class="view-actions">
+            <KButton class="edit" @click="editing = true">Edit details</KButton>
+            <KButton v-if="onShelf && libraryId && fromShelf && progress?.status !== 'finished'" variant="ghost" :working="upNextBusy" :aria-pressed="inUpNext" @click="flipUpNext">{{ inUpNext ? 'In Up Next. Take out' : 'Add to Up Next' }}</KButton>
+            <KButton v-if="saved.storygraphId" variant="ghost" class="heart" :disabled="mineBusy" :aria-pressed="favorite" @click="flipFavorite"><span aria-hidden="true">{{ favorite ? '♥' : '♡' }}</span> {{ favorite ? 'Favourite' : 'Add to favourites' }}</KButton>
+          </div>
+          <div class="mine">
+            <span class="k-muted">Your tags</span>
+            <button v-for="tag in myTags" :key="tag" type="button" class="mytag" :aria-label="`Remove your tag ${tag}`" :disabled="mineBusy" @click="saveMyTags(myTags.filter(entry => entry !== tag))">{{ tag }} <span aria-hidden="true">×</span></button>
+            <form @submit.prevent="addMyTag"><input v-model="myTagInput" :disabled="mineBusy" aria-label="Add your own tag" placeholder="add a tag" maxlength="40"></form>
+            <span v-if="saved.storygraphId" class="k-muted small">also on StoryGraph</span>
+          </div>
+          <p v-if="mineProblem" class="k-alarm" role="alert">{{ mineProblem }}</p>
         </div>
         <template v-else>
         <div class="form-head"><h2>Edit details</h2><KButton v-if="!dirty" variant="ghost" @click="editing = false">Done</KButton></div>
@@ -277,9 +349,9 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
         </div>
       </div>
       <div v-if="warningGroups.length" class="block">
-        <h3>Content warnings</h3>
+        <h3>What’s in it</h3>
         <div v-for="group in warningGroups" :key="group.severity" class="severity">
-          <h4>{{ group.severity }}</h4>
+          <h4>{{ DEPTH[group.severity] }}</h4>
           <div class="warnings">
             <span v-for="warning in group.shown" :key="warning.name">{{ warning.name }}<small v-if="warning.count"> {{ warning.count }}</small></span>
           </div>
@@ -288,7 +360,7 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
             <div class="warnings"><span v-for="warning in group.more" :key="warning.name">{{ warning.name }}<small v-if="warning.count"> {{ warning.count }}</small></span></div>
           </details>
         </div>
-        <p class="muted">The number is how many readers reported it.</p>
+        <p class="muted">Topics readers noted on StoryGraph. The number is how many of them did.</p>
       </div>
     </section>
 
@@ -322,7 +394,19 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 28px; margin: 4px 0 0; padding-top: 16px; border-top: 1px solid var(--k-line); font-size: 14px; }
 .facts dt { color: var(--k-mid); }
 .facts dd { margin: 0; }
-.view .edit { justify-self: start; }
+.view-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.heart[aria-pressed="true"] span { color: #c2410c; }
+.mine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; }
+.mine .k-muted:first-child { margin-right: 4px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.mytag { padding: 3px 9px; border: 1px solid var(--k-ink); border-radius: 99px; background: none; font-size: 13px; }
+.mine input { width: 120px; padding: 3px 9px; border: 1px dashed var(--k-line); border-radius: 99px; background: none; color: var(--k-ink); font: inherit; font-size: 13px; }
+.mine .small { font-size: 12px; }
+.sgai { margin-left: 4px; padding: 1px 5px; border: 1px solid var(--k-line); border-radius: 4px; color: var(--k-mid); font-size: 10.5px; font-weight: 600; letter-spacing: .04em; vertical-align: 1px; }
+.preview { max-width: 62ch; font-size: 15px; line-height: 1.5; }
+.preview .k-muted, .gap .k-muted:first-child { margin-right: 6px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.gap { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--k-line); border-radius: 8px; }
+.gap li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; font-size: 15px; }
+.rated { padding: 14px; border: 1px solid var(--k-line); border-radius: 8px; }
 .form-head { display: flex; align-items: center; justify-content: space-between; margin: 8px 0 12px; }
 .form-head h2 { font-size: 18px; }
 .peek { display: flex; align-items: center; gap: 6px; min-height: 44px; margin: -12px 0 24px; padding: 0; border: 0; background: none; font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }

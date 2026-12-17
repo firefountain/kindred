@@ -4,6 +4,10 @@ import { KBookCover, KButton, KEmptyState, KPairMark } from '@kindred/ui';
 import ReadingBar from '../components/ReadingBar.vue';
 import { useReading } from '../composables/useReading.js';
 import { authorsLine, formatBytes, isOnShelf, kindleIssues, plural } from '../library/books.js';
+import { moodsOf, paceOf } from '../library/storygraph.js';
+
+// "dark · tense · fast-paced", from StoryGraph, under the title.
+const moodLine = item => [...moodsOf(item).slice(0, 3), paceOf(item) && `${paceOf(item)}-paced`].filter(Boolean).join(' · ');
 
 const props = defineProps({
   library: { type: Object, default: null },
@@ -79,7 +83,7 @@ const allTicked = computed(() => chosen.value.length === shown.value.length);
             <tbody>
               <tr v-for="item in shown" :key="item.id">
                 <td class="tick"><label><input v-model="ticked" type="checkbox" :value="item.id" :aria-label="`Select ${item.title}`"></label></td>
-                <th scope="row"><div class="title"><span class="thumb"><KBookCover :src="item.coverUrl" grey thumb /></span><button type="button" class="k-book-title" @click="emit('open', item)">{{ item.title }}</button></div></th>
+                <th scope="row"><div class="title"><span class="thumb"><KBookCover :src="item.coverUrl" grey thumb /></span><div><button type="button" class="k-book-title" @click="emit('open', item)">{{ item.title }}</button><p v-if="moodLine(item)" class="mood k-muted">{{ moodLine(item) }}</p></div></div></th>
                 <td :class="{ 'k-muted': !item.authors?.length }">{{ authorsLine(item) || 'No author yet' }}</td>
                 <td class="k-data">{{ item.format }}</td>
                 <td class="k-data size">{{ formatBytes(item.size) || '–' }}</td>
@@ -125,6 +129,7 @@ tbody th { width: 38%; }
 .tick input { width: 18px; height: 18px; margin: 0; accent-color: var(--k-ink); }
 .size { text-align: right; white-space: nowrap; }
 .title { display: flex; align-items: center; gap: 14px; }
+.mood { margin-top: -6px; font-size: 13px; }
 .title button { min-height: 44px; padding: 0; border: 0; background: none; font-size: 16px; text-align: left; }
 .title button:hover { text-decoration: underline; text-underline-offset: 4px; }
 .where { display: flex; align-items: center; gap: 8px; white-space: nowrap; }

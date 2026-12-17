@@ -164,7 +164,7 @@ export function parseBookHtml(html, extra = {}) {
   const genres = [...new Set([...chips(html, 'teal'), ...legacyChips('genres')].map(titleCase))];
   const moodChips = chips(html, 'pink');
 
-  const series = String(html).match(/<a href="\/series\/\d+">([^<]+)<\/a>\s*(?:<a href="\/series\/\d+">#([\d.]+)<\/a>)?/i);
+  const series = String(html).match(/<a href="\/series\/(\d+)">([^<]+)<\/a>\s*(?:<a href="\/series\/\d+">#([\d.]+)<\/a>)?/i);
   const language = detail(html, 'Language');
   const insights = parseInsights(extra.reviews || '', extra.warnings || '');
 
@@ -182,8 +182,12 @@ export function parseBookHtml(html, extra = {}) {
     publisher: detail(html, 'Publisher'),
     language: LANGUAGES[language.toLowerCase()] || '',
     publishedDate: detail(html, 'Edition Pub Date'),
-    series: series ? decode(series[1]).trim() : '',
-    seriesIndex: series?.[2] ? Number(series[2]) : null,
+    series: series ? decode(series[2]).trim() : '',
+    seriesIndex: series?.[3] ? Number(series[3]) : null,
+    seriesId: series?.[1] || '',
+    owned: /title="Owned"|aria-label="Remove from owned|>\s*Owned\s*</i.test(html),
+    authorIds: [...new Set([...String(html).matchAll(/href="\/authors\/([a-f0-9-]{36})"/gi)].map(match => match[1]))].slice(0, 4),
+    favorite: /\/favorites\/remove\//.test(html) || /Remove from favorites/i.test(html),
     insights,
   };
 }
@@ -195,7 +199,7 @@ export function parseBookHtml(html, extra = {}) {
 export function parseSimilarHtml(html) {
   const books = [];
   const seen = new Set();
-  const panes = String(html).replace(/<svg[\s\S]*?<\/svg>/gi, '').split(/(?=<div[^>]*\bbook-pane break-words\b)/i).slice(1);
+  const panes = String(html).replace(/<svg[\s\S]*?<\/svg>/gi, '').split(/(?=<div[^>]*\bbook-pane break-words\b)/i).filter(part => /^<div[^>]*\bbook-pane break-words\b/i.test(part));
   for (const pane of panes) {
     const id = pane.match(/^[^>]*?(?:id="book_|data-book-id=["']?)([a-f0-9-]{36})/i)?.[1];
     if (!id || seen.has(id)) continue;
@@ -204,16 +208,20 @@ export function parseSimilarHtml(html) {
     seen.add(id);
     const head = pane.match(/book-title-author-and-series[\s\S]*?<\/div>/i)?.[0] || '';
     const moodChips = chips(pane, 'pink');
+    const series = pane.match(/<a href="\/series\/(\d+)">([^<]+)<\/a>\s*(?:<a href="\/series\/\d+">#([\d.]+)<\/a>)?/i);
     books.push({
       id,
       title,
       authors: [...new Set([...head.matchAll(/href="\/authors\/[^"]+"[^>]*>([^<]+)<\/a>/gi)].map(match => decode(match[1]).trim()))],
       coverUrl: pane.match(/<div class="book-cover">[\s\S]*?<img[^>]+src="([^"]+)"/i)?.[1] || '',
-      pages: Number(pane.match(/>(\d+) pages</)?.[1]) || null,
+      pages: Number(pane.match(/>\s*(\d+)\s*pages\b/)?.[1]) || null,
+      isbn: /^(none|not specified)$/i.test(detail(pane, 'ISBN/UID') || '') ? '' : detail(pane, 'ISBN/UID') || '',
+      format: detail(pane, 'Format') || '',
       year: Number(detail(pane, 'Original Pub Year')) || null,
       tags: chips(pane, 'teal').map(titleCase),
       moods: moodChips.filter(chip => !/-paced$/i.test(chip)),
       pace: moodChips.find(chip => /-paced$/i.test(chip))?.replace(/-paced$/i, '') || '',
+      ...(series ? { seriesId: series[1], series: decode(series[2]).trim(), seriesIndex: series[3] ? Number(series[3]) : null } : {}),
     });
   }
   return books;
@@ -232,4 +240,38 @@ export function parseSearchHtml(html) {
     results.push({ id, title });
   }
   return results;
+}
+
+/**
+ * The charts on a StoryGraph stats page. Each is drawn by Chartkick with its
+ * data written into the page: [[label, value], ...], named by its
+ * accessibility description ("Pie chart showing moods of books read in 2026").
+ * The light and dark copies of each chart are deduped.
+ */
+export function parseStats(html = '') {
+  const charts = [];
+  const seen = new Set();
+  for (const match of String(html).matchAll(/new Chartkick\["(\w+)"\]\("[^"]+",\s*(\[[\s\S]*?\]|\{[\s\S]*?\})\s*,\s*(\{[\s\S]*?\})\);\s*\}/g)) {
+    const description = match[3].match(/"description":"([^"]*?)(?:\.\s*The data|")/)?.[1] || '';
+    if (match[1] === 'ScatterChart') continue;
+    const title = description.replace(/^(Pie|Bar|Column|Line) chart showing /i, '').replace(/\s+/g, ' ').replace(/ of books read in /, ' · ').trim();
+    if (!title || seen.has(title)) continue;
+    seen.add(title);
+    let data = [];
+    try { data = JSON.parse(match[2]); } catch { continue; }
+    if (!Array.isArray(data)) data = Object.entries(data);
+    charts.push({ type: match[1], title, data: data.filter(row => Array.isArray(row) && row.length >= 2).map(([label, value]) => [stripTags(String(label)), Number(value) || 0]) });
+  }
+  const text = stripTags(html);
+  const number = pattern => Number(text.match(pattern)?.[1]) || 0;
+  return { charts, streak: { current: number(/Current streak\s+(\d+)/i), longest: number(/Longest streak\s+(\d+)/i) } };
+}
+
+/** "You have read 3 books this year", and the goal when one is set ("3/30 books"). */
+export function parseChallenge(html = '') {
+  const text = stripTags(html);
+  const read = Number(text.match(/You have read\s+(\d+)\s+books?/i)?.[1] ?? text.match(/(\d+)\s*\/\s*\d+\s*books?/i)?.[1]) || 0;
+  const goal = Number(text.match(/\d+\s*\/\s*(\d+)\s*books?/i)?.[1] || text.match(/goal (?:of|is)\s+(\d+)\s+books?/i)?.[1]) || null;
+  const pace = text.match(/(\d+)\s+books?\s+(ahead|behind)/i);
+  return { read, goal, ahead: pace ? Number(pace[1]) * (/ahead/i.test(pace[2]) ? 1 : -1) : null, onTrack: /on track/i.test(text) };
 }

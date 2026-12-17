@@ -558,3 +558,32 @@ export function verifyEpubMetadata(input, expected) {
   }
   return { valid: mismatches.length === 0, mismatches, metadata: actual };
 }
+
+const escapeXml = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/**
+ * Adds a page at the very start of the reading order (before the cover page is
+ * fine: Kindles open on the cover from the catalogue). `body` is trusted XHTML
+ * built by the caller with escapeXml'd text.
+ */
+export function insertFrontPage(input, { id = 'kindred-card', title = 'About this book', body = '' } = {}) {
+  const zip = openZip(Buffer.from(input));
+  const container = zip.readAsText('META-INF/container.xml');
+  const opfPath = container.match(/full-path="([^"]+)"/)?.[1];
+  if (!opfPath) throw new Error('This EPUB has no package file');
+  let opf = zip.readAsText(opfPath);
+  if (opf.includes(`id="${id}"`)) return Buffer.from(input);
+  const folder = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
+  const href = `${id}.xhtml`;
+  const page = `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${escapeXml(title)}</title>
+<style>body{font-family:serif;margin:8% 6%;line-height:1.45}h1{font-size:1.3em;margin:0 0 .2em}p{margin:.5em 0}.k{font-size:.8em;letter-spacing:.06em;text-transform:uppercase;margin-top:1.4em}.s{font-size:.85em}</style></head>
+<body>${body}</body></html>`;
+  zip.addFile(folder + href, Buffer.from(page, 'utf8'));
+  opf = opf.replace(/<\/manifest>/, `<item id="${id}" href="${href}" media-type="application/xhtml+xml"/></manifest>`);
+  opf = opf.replace(/(<spine[^>]*>)/, `$1<itemref idref="${id}"/>`);
+  zip.updateFile(opfPath, Buffer.from(opf, 'utf8'));
+  return zip.toBuffer();
+}
+export { escapeXml };

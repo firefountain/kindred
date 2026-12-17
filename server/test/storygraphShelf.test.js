@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { authorName, collapseSeries, createStoryGraphShelf, lookupQueries, tasteFrom, tasteScore, titleFit } from '../src/storygraphShelf.js';
+import { authorName, collapseSeries, createStoryGraphShelf, lookupQueries, pickEdition, tasteFrom, tasteScore, titleFit } from '../src/storygraphShelf.js';
 
 test('asks StoryGraph with cleaned titles and flipped author names', () => {
   assert.equal(authorName('Hawkins, Rich'), 'Rich Hawkins');
@@ -34,8 +34,8 @@ test('weighs finished books up and abandoned ones down', () => {
   assert.deepEqual(tasteScore({ moods: ['dark', 'sad'], pace: 'fast' }, taste), { score: 0.9 + 0.5, shared: ['dark'], pace: 'fast' });
 });
 
-function fixture({ remote = new Map(), kindred = {}, synced = null, theirProgress = null }) {
-  const items = [{ id: 'i1', type: 'book', title: 'The Last', authors: ['Hanna Jameson'], storygraphId: 'sg-1', storygraphSynced: synced }];
+function fixture({ remote = new Map(), kindred = {}, synced = null, theirProgress = null, extra = { storygraphOwned: true }, series = [], onFinished }) {
+  const items = [{ id: 'i1', type: 'book', title: 'The Last', authors: ['Hanna Jameson'], storygraphId: 'sg-1', storygraphSynced: synced, ...extra }];
   const calls = [];
   const store = {
     read: () => ({ libraries: { local: { id: 'local', kind: 'local', items } } }),
@@ -51,8 +51,11 @@ function fixture({ remote = new Map(), kindred = {}, synced = null, theirProgres
     setStatus: async (id, status) => calls.push(['status', id, status]),
     progress: async () => (theirProgress == null ? null : { percent: theirProgress }),
     setProgress: async (id, percent) => calls.push(['progress', id, percent]),
+    markOwned: async id => calls.push(['owned', id]),
+    addUpNext: async id => calls.push(['up-next', id]),
+    series: async () => series,
   };
-  const shelf = createStoryGraphShelf({ store, reading, provider: () => sg, pause: async () => {}, gapMs: 0 });
+  const shelf = createStoryGraphShelf({ store, reading, provider: () => sg, pause: async () => {}, gapMs: 0, onFinished });
   return { shelf, calls, items };
 }
 
@@ -79,4 +82,57 @@ test('leaves both sides alone when they agree', async () => {
   const { shelf, calls } = fixture({ remote: new Map([['sg-1', 'currently-reading']]), kindred: { status: 'reading', percent: 0.5 }, synced: { status: 'currently-reading' }, theirProgress: 0.5 });
   await shelf.sync();
   assert.deepEqual(calls.filter(call => call[0] !== 'update'), []);
+});
+
+test('marks shelf books owned once, and sends Up Next picks as To-Read first', async () => {
+  const { shelf, calls, items } = fixture({ extra: { upNext: 5 } });
+  await shelf.sync();
+  assert.deepEqual(calls.filter(call => call[0] !== 'update'), [['owned', 'sg-1'], ['status', 'sg-1', 'to-read'], ['up-next', 'sg-1']]);
+  assert.equal(items[0].storygraphOwned, true);
+  assert.equal(items[0].storygraphUpNext, true);
+  calls.length = 0;
+  await shelf.sync();
+  assert.deepEqual(calls.filter(call => call[0] !== 'update'), []);
+});
+
+test('a book finished in Kindred asks for stars and makes room for the next one', async () => {
+  const finished = [];
+  const { shelf, items } = fixture({ kindred: { status: 'finished', percent: 1 }, synced: { status: 'currently-reading' }, remote: new Map([['sg-1', 'currently-reading']]), extra: { storygraphOwned: true }, onFinished: item => finished.push(item.id) });
+  await shelf.sync();
+  assert.deepEqual(finished, ['i1']);
+  assert.equal(items[0].storygraphRatePending, true);
+});
+
+test('finds the gaps in a series and the book after your last one', async () => {
+  const series = [1, 2, 3, 4].map(index => ({ id: `s${index}`, title: `Book ${index}`, authors: ['A'], series: 'Saga', seriesIndex: index }));
+  const { shelf } = fixture({ extra: { storygraphOwned: true, storygraphId: 's3', storygraphSeriesId: '9' }, series });
+  const [gap] = await shelf.seriesGaps();
+  assert.equal(gap.series, 'Saga');
+  assert.deepEqual(gap.have, [3]);
+  assert.deepEqual(gap.missing.map(book => book.seriesIndex), [1, 2]);
+  assert.equal(gap.next.seriesIndex, 4);
+});
+
+test('picks the edition by ISBN, else an ebook', () => {
+  const editions = [{ isbn: '9781621050926', pages: 344, format: 'Paperback' }, { isbn: '', pages: 300, format: 'Digital' }];
+  assert.equal(pickEdition(editions, { isbn: '978-1-62105-092-6' }).pages, 344);
+  assert.equal(pickEdition(editions, { isbn: '' }).pages, 300);
+  assert.equal(pickEdition([], {}), null);
+});
+
+test('a paused book stays paused until you read it again', async () => {
+  const at = Date.now();
+  const { shelf, calls } = fixture({ kindred: { status: 'reading', percent: 0.3, lastReadAt: at - 1000 }, synced: { status: 'paused' }, remote: new Map([['sg-1', 'paused']]), extra: { storygraphOwned: true, storygraphHold: { status: 'paused', at } } });
+  await shelf.sync();
+  assert.deepEqual(calls.filter(call => call[0] === 'status'), []);
+  const again = fixture({ kindred: { status: 'reading', percent: 0.4, lastReadAt: at + 1000 }, synced: { status: 'paused' }, remote: new Map([['sg-1', 'paused']]), extra: { storygraphOwned: true, storygraphHold: { status: 'paused', at } } });
+  await again.shelf.sync();
+  assert.deepEqual(again.calls.filter(call => call[0] === 'status'), [['status', 'sg-1', 'currently-reading']]);
+});
+
+test('lists books not opened for a month as stalled', () => {
+  const { shelf } = fixture({ kindred: { status: 'reading', percent: 0.2, lastReadAt: Date.now() - 40 * 86_400_000 } });
+  assert.equal(shelf.stalled().length, 1);
+  const fresh = fixture({ kindred: { status: 'reading', percent: 0.2, lastReadAt: Date.now() - 86_400_000 } });
+  assert.equal(fresh.shelf.stalled().length, 0);
 });

@@ -162,3 +162,16 @@ export async function storyGraphPeek(query) {
     return value;
   } catch { return cached?.value || null; }
 }
+
+/** Kindred's own StoryGraph choices, kept apart from the sign-in. */
+const prefsFile = () => path.join(dataDir || '', 'storygraph-prefs.json');
+const PREF_DEFAULTS = { autoSendUpNext: true, cardOnSend: true };
+export function readStoryGraphPrefs() {
+  try { return { ...PREF_DEFAULTS, ...JSON.parse(fs.readFileSync(prefsFile(), 'utf8')) }; }
+  catch { return { ...PREF_DEFAULTS }; }
+}
+export function writeStoryGraphPrefs(patch = {}) {
+  const next = { ...readStoryGraphPrefs(), ...Object.fromEntries(Object.entries(patch).filter(([key]) => key in PREF_DEFAULTS)) };
+  fs.writeFileSync(prefsFile(), JSON.stringify(next, null, 2));
+  return next;
+}
