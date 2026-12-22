@@ -1,6 +1,7 @@
 import express from 'express';
 import { createHardcoverProvider } from '@kindred/provider-hardcover';
 import { createDoesTheDogDieProvider } from '@kindred/provider-doesthedogdie';
+import { spellingsOf, standardAbout, standardContent } from '@kindred/tags';
 import { bookKey, collapseSeries } from './storygraphShelf.js';
 
 /**
@@ -23,8 +24,21 @@ const BUNDLE = /\b(box ?set|boxed set|complete (series|collection|trilogy)|serie
 const BROAD = new Map(Object.entries({ 'science fiction': 0.25, fantasy: 0.2, adventure: 0.25, 'young adult': 0.3, romance: 0.3, contemporary: 0.3, classics: 0.3, lgbtq: 0.3, mystery: 0.4, thriller: 0.5, thrillers: 0.5, 'action & adventure': 0.3, 'literary fiction': 0.4, history: 0.3, war: 0.5, suspense: 0.5 }));
 const sharp = subject => BROAD.get(subject) ?? 1;
 
-/** What a book is about, as subject keys: its genres and tags. */
-export const subjectsOf = book => [...new Set([...(book.genres || []), ...(book.tags || [])].map(entry => key(entry.name || entry)).filter(entry => entry && !VAGUE.has(entry)))];
+// The standard name each subject key stands for, for showing it.
+const NAMES = new Map();
+/** What a book is about, as subject keys: its genres and tags in Kindred's standard names. */
+export const subjectsOf = book => [...new Set([...(book.genres || []), ...(book.tags || [])]
+  .flatMap(entry => standardAbout(entry.name || entry))
+  .map(found => (typeof found === 'string' ? found : found.other))
+  .map(name => { const id = key(name); if (!NAMES.has(id)) NAMES.set(id, name); return id; })
+  .filter(entry => entry && !VAGUE.has(entry)))];
+export const subjectName = id => NAMES.get(id) || id.replace(/\b\w/g, letter => letter.toUpperCase());
+const contentKeys = list => [...new Set((list || []).flatMap(entry => standardContent(entry.name || entry)).map(key))];
+/** Search options with each standard name sent in every spelling Hardcover uses. */
+export function withSpellings(options) {
+  const spell = list => (list || []).map(name => spellingsOf(name));
+  return { ...options, subjects: spell(options.subjects), with: spell(options.with), without: spell(options.without) };
+}
 
 /**
  * What you like, from the shelf: subjects of every book (twice for books you
@@ -57,7 +71,7 @@ export function rankBooks(books, profile, { sort = 'for-you', like = null, have 
   const maxMood = Math.max(0.001, ...profile.moods.values());
   const likeSubjects = like ? new Set(subjectsOf(like)) : null;
   const likeMoods = like ? new Set(like.moods || []) : null;
-  const likeWarnings = like ? new Set((like.warnings || []).map(key)) : null;
+  const likeWarnings = like ? new Set(contentKeys(like.warnings)) : null;
   const scored = collapseSeries(books.filter(book => !BUNDLE.test(book.title))).map(book => {
     const subjects = subjectsOf(book);
     const sharedSubjects = subjects.filter(subject => profile.subjects.has(subject)).sort((a, b) => profile.subjects.get(b) - profile.subjects.get(a));
@@ -67,7 +81,7 @@ export function rankBooks(books, profile, { sort = 'for-you', like = null, have 
     let likeness = 0;
     if (like) {
       const same = (list, set) => list.filter(entry => set.has(entry)).length / Math.max(1, set.size);
-      likeness = 3 * same(subjects.filter(subject => sharp(subject) === 1), new Set([...likeSubjects].filter(subject => sharp(subject) === 1))) + 2 * same(book.moods || [], likeMoods) + same((book.warnings || []).map(key), likeWarnings);
+      likeness = 3 * same(subjects.filter(subject => sharp(subject) === 1), new Set([...likeSubjects].filter(subject => sharp(subject) === 1))) + 2 * same(book.moods || [], likeMoods) + same(contentKeys(book.warnings), likeWarnings);
     }
     const fame = Math.log10(1 + (book.readers || 0));
     const liked = book.rating ? (book.rating - 3.6) * (book.ratingsCount >= 5 ? 1 : 0.3) : 0;
@@ -79,7 +93,7 @@ export function rankBooks(books, profile, { sort = 'for-you', like = null, have 
         : taste + 0.15 * fame + 0.5 * liked - 0.8 * unknown;
     const why = [
       sharedMoods.slice(0, 2).join(', '),
-      [...sharedSubjects].sort((a, b) => sharp(b) - sharp(a)).slice(0, 3).map(subject => subject.replace(/\b\w/g, letter => letter.toUpperCase())).join(', '),
+      [...sharedSubjects].sort((a, b) => sharp(b) - sharp(a)).slice(0, 3).map(subjectName).join(', '),
       book.readers ? `${book.readers.toLocaleString('en')} reader${book.readers === 1 ? '' : 's'}${book.rating && book.ratingsCount >= 3 ? `, ${book.rating.toFixed(1)} stars` : ''}` : 'Barely read yet',
     ].filter(Boolean).join(' · ');
     return { ...book, owned: have.has(bookKey(book.title, book.authors)), why, score };
@@ -233,6 +247,7 @@ export function createMoreSources({ store, keyFor, reading = null, onFinished = 
    */
   async function discover(options, { page = 1, sort = 'for-you' } = {}) {
     const hc = needHardcover();
+    options = withSpellings(options);
     let answer = await pool(hc, options, page);
     let soft = false;
     if (options.moods?.length && answer.found < 20 && page === 1) {
@@ -265,8 +280,8 @@ export function createMoreSources({ store, keyFor, reading = null, onFinished = 
     const ids = await cached(`similar:${seed.id}`, 7 * DAY, () => hc.similarIds(seed.id));
     let found = await cached(`similar-books:${seed.id}`, 7 * DAY, () => hc.byIds(ids.slice(0, 75)));
     // Few readers-also-liked: books sharing its main subjects fill in.
-    const seedSubjects = (seed.genres || []).map(genre => genre.name).filter(name => !VAGUE.has(key(name))).slice(0, 2);
-    if (found.length < 15 && seedSubjects.length) found = [...found, ...(await hc.discover({ subjects: seedSubjects, subjectsAny: true }, { perPage: 25 })).books];
+    const seedSubjects = subjectsOf({ genres: seed.genres || [] }).slice(0, 2).map(subjectName);
+    if (found.length < 15 && seedSubjects.length) found = [...found, ...(await hc.discover(withSpellings({ subjects: seedSubjects, subjectsAny: true }), { perPage: 25 })).books];
     const likeBook = {
       genres: seed.genres || [], tags: entry.item.tags || [],
       moods: Object.entries(seed.moods || {}).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([mood]) => mood),
@@ -285,11 +300,18 @@ export function createMoreSources({ store, keyFor, reading = null, onFinished = 
     const all = hc ? await cached('subjects', 30 * DAY, () => hc.subjects()).catch(() => []) : [];
     const seen = new Set();
     const out = [];
-    for (const name of [...shelf, ...all.map(entry => entry.name)]) {
+    // Hardcover's genres in the standard names; ones Kindred has no name for come last.
+    const standard = all.flatMap(entry => standardAbout(entry.name)).filter(found => typeof found === 'string');
+    const others = all.flatMap(entry => standardAbout(entry.name)).filter(found => typeof found !== 'string').map(found => found.other);
+    // Your shelf's standard names first, then its other tags.
+    const known = new Set(standard.map(key));
+    const isStandard = id => known.has(id) || standardAbout(subjectName(id)).some(found => typeof found === 'string');
+    const shelfNames = [...shelf.filter(isStandard), ...shelf.filter(id => !isStandard(id))].map(subjectName);
+    for (const name of [...shelfNames, ...standard, ...others]) {
       const id = key(name);
       if (!id || seen.has(id) || VAGUE.has(id)) continue;
       seen.add(id);
-      out.push({ name: name.replace(/\b\w/g, letter => letter.toUpperCase()), shelf: shelf.includes(id) });
+      out.push({ name, shelf: shelf.includes(id) });
     }
     return out;
   }

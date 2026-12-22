@@ -160,6 +160,8 @@ importers:
         specifier: ^2.26.16
         version: 2.26.22
 
+  packages/tags: {}
+
   packages/ui:
     dependencies:
       lucide-vue-next:
@@ -198,6 +200,9 @@ importers:
       '@kindred/source-telegram':
         specifier: workspace:*
         version: link:../packages/source-telegram
+      '@kindred/tags':
+        specifier: workspace:*
+        version: link:../packages/tags
       adm-zip:
         specifier: ^0.5.16
         version: 0.5.18
@@ -219,6 +224,9 @@ importers:
 
   web:
     dependencies:
+      '@kindred/tags':
+        specifier: workspace:*
+        version: link:../packages/tags
       '@kindred/ui':
         specifier: workspace:*
         version: link:../packages/ui

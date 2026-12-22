@@ -13,19 +13,20 @@
   "dependencies": {
     "@kindred/epub-core": "workspace:*",
     "@kindred/metadata-service": "workspace:*",
+    "@kindred/provider-annas-archive": "workspace:*",
+    "@kindred/provider-doesthedogdie": "workspace:*",
+    "@kindred/provider-hardcover": "workspace:*",
+    "@kindred/provider-publications": "workspace:*",
+    "@kindred/provider-storygraph": "workspace:*",
+    "@kindred/provider-usenet": "workspace:*",
+    "@kindred/source-telegram": "workspace:*",
+    "@kindred/tags": "workspace:*",
     "adm-zip": "^0.5.16",
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "fast-xml-parser": "^5.2.5",
     "multer": "^2.0.2",
-    "webmtp": "0.3.3",
-    "@kindred/provider-annas-archive": "workspace:*",
-    "@kindred/provider-publications": "workspace:*",
-    "@kindred/source-telegram": "workspace:*",
-    "@kindred/provider-usenet": "workspace:*",
-    "@kindred/provider-storygraph": "workspace:*",
-    "@kindred/provider-hardcover": "workspace:*",
-    "@kindred/provider-doesthedogdie": "workspace:*"
+    "webmtp": "0.3.3"
   },
   "version": "0.17.0"
 }

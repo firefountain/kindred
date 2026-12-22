@@ -5,7 +5,7 @@ import { matchesTopics, topicsOf } from '../src/library/storygraph.js';
 const book = { storygraph: { warnings: { graphic: [{ name: 'Gore', count: 9 }], moderate: [{ name: 'Death', count: 3 }], minor: [{ name: 'Vomit', count: 1 }] } } };
 
 test('what is in a book counts a lot and some, not passing mentions', () => {
-  assert.deepEqual(topicsOf(book), ['Gore', 'Death']);
+  assert.deepEqual(topicsOf(book), ['Death', 'Gore']);
 });
 
 test('filters books with and without a topic', () => {
@@ -23,10 +23,10 @@ test('merges topics from StoryGraph, Hardcover and DoesTheDogDie', async () => {
     hardcover: { warnings: [{ name: 'gore', count: 2 }, { name: 'zombie themes', count: 1 }], moods: { dark: 5 } },
     ddd: { yes: [{ name: 'A dog dies', yes: 3, no: 0 }] },
   };
-  assert.deepEqual(topicSources(item), [
-    { name: 'Gore', sources: ['StoryGraph', 'Hardcover'] },
-    { name: 'Zombie themes', sources: ['Hardcover'] },
-    { name: 'A dog dies', sources: ['DoesTheDogDie'] },
+  assert.deepEqual(topicSources(item).map(({ name, sources, details }) => ({ name, sources, details })), [
+    { name: 'Gore', sources: ['StoryGraph', 'Hardcover'], details: [] },
+    { name: 'Animal death', sources: ['DoesTheDogDie'], details: ['A dog dies'] },
+    { name: 'Zombie themes', sources: ['Hardcover'], details: [] },
   ]);
   assert.equal(matchesTopics(item, { with: ['zombie themes', 'A dog dies'] }), true);
   assert.equal(matchesTopics(item, { with: ['Vomit', 'A dog dies'], any: true }), true);

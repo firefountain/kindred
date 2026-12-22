@@ -1,3 +1,4 @@
+import { bookTags, keyOf, standardContent, standardPick } from '@kindred/tags';
 // Reading StoryGraph's reader-reported moods and pace off a shelf item.
 
 // A mood counts for a book when at least this share of its readers picked it.
@@ -40,37 +41,23 @@ export function matchesMood(item, moods = [], paces = []) {
 
 export const STATUS_LABEL = { 'to-read': 'To read', 'currently-reading': 'Reading', read: 'Read', 'did-not-finish': 'Did not finish' };
 
-/** One spelling per topic across sources: "zombie themes" and "Zombie themes" are one. */
-export const topicName = text => {
-  const value = String(text || '').replace(/^[\s\-–"'“”]+|[\s"'“”]+$/g, '').trim();
-  return value.charAt(0).toUpperCase() + value.slice(1);
-};
+/** The standard name for a topic, whichever source and spelling it came in. */
+export const topicName = text => standardContent(text)[0] || standardPick(text);
 
 /**
- * What is in a book, by source: StoryGraph topics noted as a lot or some of it
- * (passing mentions left out, so "without" means "not much of it"), Hardcover's
- * content warnings, and what most DoesTheDogDie readers answered yes to.
+ * What is in a book, in standard names, by source: StoryGraph topics noted as
+ * a lot or some of it (passing mentions left out, so "without" means "not much
+ * of it"), Hardcover's content warnings, and what most DoesTheDogDie readers
+ * answered yes to. Each entry: { name, sources, standard, details }.
  */
-export function topicSources(item) {
-  const out = new Map();
-  const add = (name, source) => {
-    const topic = topicName(name);
-    if (!topic) return;
-    const key = topic.toLowerCase();
-    const entry = out.get(key) || { name: topic, sources: [] };
-    if (!entry.sources.includes(source)) entry.sources.push(source);
-    out.set(key, entry);
-  };
-  const notes = item?.storygraph?.warnings || {};
-  for (const entry of [...(notes.graphic || []), ...(notes.moderate || [])]) add(entry.name, 'StoryGraph');
-  for (const entry of item?.hardcover?.warnings || []) add(entry.name, 'Hardcover');
-  for (const entry of item?.ddd?.yes || []) add(entry.name, 'DoesTheDogDie');
-  return [...out.values()];
-}
+export const topicSources = item => bookTags(item || {}).content;
 
 export function topicsOf(item) {
   return topicSources(item).map(entry => entry.name);
 }
+
+/** What a book is about, in standard names: { name, facet, sources }. */
+export const subjectsOfItem = item => bookTags(item || {}).about;
 
 /** Whether any source has said what is in this book. */
 export const hasTopicData = item => Boolean(item?.storygraph || item?.hardcover || item?.ddd);
@@ -79,8 +66,8 @@ export const hasTopicData = item => Boolean(item?.storygraph || item?.hardcover 
 export function matchesTopics(item, { with: wanted = [], without = [], any = false } = {}) {
   if (!wanted.length && !without.length) return true;
   if (!hasTopicData(item)) return !wanted.length;
-  const own = new Set(topicsOf(item).map(topic => topic.toLowerCase()));
-  const has = topic => own.has(topicName(topic).toLowerCase());
+  const own = new Set(topicsOf(item).map(keyOf));
+  const has = topic => own.has(keyOf(topicName(topic)));
   return (!wanted.length || (any ? wanted.some(has) : wanted.every(has))) && !without.some(has);
 }
 

@@ -8,7 +8,7 @@ import RatePrompt from '../components/RatePrompt.vue';
 import { getSeriesGaps, getStoryGraphPreview, setFavorite, setMyTags, setUpNext } from '../api/storygraph.js';
 import { getRecommendations, getStorygraphSimilar } from '../api/library.js';
 import { useReading } from '../composables/useReading.js';
-import { STATUS_LABEL } from '../library/storygraph.js';
+import { STATUS_LABEL, subjectsOfItem, topicSources } from '../library/storygraph.js';
 import { ago, authorsLine, duration, formatBytes, isFieldChanged, plural, sourceName } from '../library/books.js';
 
 // `item` is the reactive draft owned by App and edited in place; `saved` is the
@@ -222,6 +222,17 @@ const dddYes = computed(() => props.saved.ddd?.yes || []);
 const dddNo = computed(() => props.saved.ddd?.no || []);
 const hardcoverGenres = computed(() => (props.saved.hardcover?.genres || []).slice(0, 6).map(genre => genre.name));
 const hasTopics = computed(() => warningGroups.value.length || hardcoverWarnings.value.length || dddYes.value.length || dddNo.value.length);
+// Every source at once, in Kindred's standard names; what each source said sits behind it.
+const mergedTopics = computed(() => topicSources(props.saved));
+const standardTopics = computed(() => mergedTopics.value.filter(entry => entry.standard));
+const otherTopics = computed(() => mergedTopics.value.filter(entry => !entry.standard));
+const topicTitle = entry => [`From ${entry.sources.join(', ')}`, ...(entry.details.length ? [`Said as: ${entry.details.join('; ')}`] : [])].join('\n');
+const FACET_LABEL = { genre: 'Genre', theme: 'Themes', setting: 'Setting', audience: 'For', form: 'Form', other: 'Also tagged' };
+const aboutGroups = computed(() => {
+  const groups = {};
+  for (const entry of subjectsOfItem(props.saved)) (groups[entry.facet] ||= []).push(entry);
+  return Object.entries(FACET_LABEL).filter(([facet]) => groups[facet]).map(([facet, label]) => ({ facet, label, entries: groups[facet] }));
+});
 const nextSection = ref(null);
 function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoView(); }
 </script>
@@ -355,8 +366,27 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
           <p class="legend"><span v-for="(part, index) in scale.parts" :key="part.label"><i :class="`tone-${index}`" aria-hidden="true" />{{ part.label }} {{ part.percent }}%</span></p>
         </div>
       </div>
+      <div v-if="aboutGroups.length" class="block">
+        <h3>About</h3>
+        <div v-for="group in aboutGroups" :key="group.facet" class="severity">
+          <h4>{{ group.label }}</h4>
+          <div class="warnings"><span v-for="entry in group.entries" :key="entry.name" :title="`From ${entry.sources.join(', ')}`">{{ entry.name }}<small v-if="entry.sources.length > 1"> ×{{ entry.sources.length }}</small></span></div>
+        </div>
+        <p class="muted">Genres and themes from every source, in one set of names. ×2 means two sources agree.</p>
+      </div>
       <div v-if="hasTopics" class="block">
         <h3>What’s in it</h3>
+        <div v-if="standardTopics.length" class="severity">
+          <h4>All sources</h4>
+          <div class="warnings"><span v-for="entry in standardTopics" :key="entry.name" :title="topicTitle(entry)">{{ entry.name }}<small v-if="entry.sources.length > 1"> ×{{ entry.sources.length }}</small></span></div>
+          <details v-if="otherTopics.length">
+            <summary>{{ otherTopics.length }} more, in the sources’ own words</summary>
+            <div class="warnings"><span v-for="entry in otherTopics" :key="entry.name" :title="topicTitle(entry)">{{ entry.name }}</span></div>
+          </details>
+          <p class="muted">StoryGraph, Hardcover and DoesTheDogDie together. Hover a topic for who said it and how.</p>
+        </div>
+        <details class="by-source">
+        <summary>By source</summary>
         <div v-for="group in warningGroups" :key="group.severity" class="severity">
           <h4>{{ DEPTH[group.severity] }}</h4>
           <div class="warnings">
@@ -396,6 +426,7 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
           <template v-if="saved.hardcover?.url"><a :href="saved.hardcover.url" target="_blank" rel="noreferrer">Hardcover</a> counts readers per warning<template v-if="hardcoverGenres.length">; genres there: {{ hardcoverGenres.join(', ') }}</template>. </template>
           <template v-if="saved.ddd?.url"><a :href="saved.ddd.url" target="_blank" rel="noreferrer">DoesTheDogDie</a> shows yes votes out of all votes.</template>
         </p>
+        </details>
       </div>
     </section>
 
@@ -503,6 +534,8 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
 .value .small { margin-top: 5px; }
 .source { flex: 0 0 124px; color: var(--k-mid); font-size: 13px; }
 .value .k-data { font-size: 16px; }
+.by-source { margin-top: 10px; }
+.by-source > summary { cursor: pointer; font-weight: 600; }
 .tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; }
 .tags:focus-within { outline: 2px solid var(--k-ink); outline-offset: 3px; }
 .tag { display: inline-flex; align-items: center; max-width: 100%; padding-left: 9px; border: 1px solid currentColor; border-radius: 4px; font-size: 14px; overflow-wrap: anywhere; }

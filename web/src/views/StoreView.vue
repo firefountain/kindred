@@ -3,7 +3,8 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { KBookCover, KButton, KEmptyState } from '@kindred/ui';
 import { authorsLine, ago, formatBytes, plural } from '../library/books.js';
-import { topicName, topicsOf } from '../library/storygraph.js';
+import { topicName, topicSources } from '../library/storygraph.js';
+import { standardContent } from '@kindred/tags';
 import { discoverOnHardcover, getHardcoverSubjects, getSourcesStatus, likeOnHardcover, matchOnHardcover } from '../api/sources.js';
 import { discoverOnStoryGraph, getContentNotes, getPopular, getStoryGraphMoods, getStoryGraphShelfStatus, peekStoryGraph, wantBookOnStoryGraph, wantOnStoryGraph } from '../api/storygraph.js';
 
@@ -110,13 +111,20 @@ function loadNotes() {
       const missing = sgBooks.value.map(book => book.id).filter(id => !(id in notes.value)).slice(0, 6);
       if (!missing.length) break;
       const answer = await getContentNotes(missing).catch(() => ({ notes: {} }));
-      notes.value = { ...notes.value, ...Object.fromEntries(missing.map(id => [id, answer.notes[id] || null])) };
+      notes.value = { ...notes.value, ...Object.fromEntries(missing.map(id => [id, standardNotes(answer.notes[id])])) };
     }
   })().finally(() => { notesJob = null; });
   return notesJob;
 }
 watch(() => sgBooks.value.map(book => book.id).join(), loadNotes);
-const topicsIn = id => [...new Set([...(notes.value[id]?.lot || []), ...(notes.value[id]?.some || [])].map(topicName))];
+const topicsIn = id => [...new Set([...(notes.value[id]?.lot || []), ...(notes.value[id]?.some || [])])];
+// Every source's topics in the standard names; "some" leaves out what is already in "a lot".
+function standardNotes(entry) {
+  if (!entry) return null;
+  const names = list => [...new Set((list || []).flatMap(raw => standardContent(raw)))];
+  const lot = names(entry.lot);
+  return { ...entry, lot, some: names(entry.some).filter(name => !lot.includes(name)) };
+}
 // Hardcover knows what is in most books: one request for a whole page, instead
 // of asking StoryGraph book by book. Books it has nothing on are left to StoryGraph.
 async function vetWithHardcover(books) {
@@ -126,7 +134,7 @@ async function vetWithHardcover(books) {
   try {
     const { books: found } = await matchOnHardcover(fresh);
     const known = {};
-    fresh.forEach((book, index) => { if (found[index]?.warnings?.length) known[book.id] = { lot: found[index].warnings, some: [], from: 'Hardcover' }; });
+    fresh.forEach((book, index) => { if (found[index]?.warnings?.length) known[book.id] = standardNotes({ lot: found[index].warnings, some: [], from: 'Hardcover' }); });
     notes.value = { ...notes.value, ...known };
   } catch { /* StoryGraph is asked instead */ }
 }
@@ -147,7 +155,7 @@ const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
 const topicChoices = computed(() => {
   const counts = topicCounts.value;
   const shelf = {};
-  for (const item of props.shelfItems) for (const topic of topicsOf(item)) shelf[topic] = (shelf[topic] || 0) + 1;
+  for (const item of props.shelfItems) for (const { name, standard } of topicSources(item)) if (standard) shelf[name] = (shelf[name] || 0) + 1;
   const every = [...new Set([...Object.keys(counts), ...Object.keys(shelf)])];
   const picked = Object.keys(topicPicks.value).sort(byName);
   const find = topicFind.value.trim().toLowerCase();
@@ -173,8 +181,9 @@ const fitsTopics = book => {
   if (!picks.length) return true;
   if (!notes.value[book.id]) return false;
   const own = new Set([...topicsIn(book.id), ...(book.tags || []).map(topicName)].map(topic => topic.toLowerCase()));
-  const withs = picks.filter(([, how]) => how === 'with').map(([topic]) => topic.toLowerCase());
-  const withouts = picks.filter(([, how]) => how === 'without').map(([topic]) => topic.toLowerCase());
+  // Picks saved before the standard names count by their standard name.
+  const withs = picks.filter(([, how]) => how === 'with').map(([topic]) => topicName(topic).toLowerCase());
+  const withouts = picks.filter(([, how]) => how === 'without').map(([topic]) => topicName(topic).toLowerCase());
   if (withouts.some(topic => own.has(topic))) return false;
   if (!withs.length) return true;
   return topicAny.value ? withs.some(topic => own.has(topic)) : withs.every(topic => own.has(topic));
@@ -271,7 +280,7 @@ async function findOnHardcover(more, busy) {
     });
     const owned = new Set(toRead.value.map(book => simpleTitle(book.title)));
     const shown = books.filter(book => (!skipSeries.value || !book.series) && (!skipToRead.value || !owned.has(simpleTitle(book.title))));
-    notes.value = { ...notes.value, ...Object.fromEntries(shown.map(book => [book.id, { lot: book.warnings, some: [], from: 'Hardcover' }])) };
+    notes.value = { ...notes.value, ...Object.fromEntries(shown.map(book => [book.id, standardNotes({ lot: book.warnings, some: [], from: 'Hardcover' })])) };
     const seen = new Set(more ? moodResults.value.map(book => book.id) : []);
     const fresh = shown.filter(book => !seen.has(book.id)).map(book => ({ ...book, fromHardcover: true }));
     moodResults.value = more ? [...moodResults.value, ...fresh] : fresh;
@@ -293,7 +302,7 @@ async function findLike(busy) {
     const fits = book => (!asked.length || asked.every(mood => book.moods.includes(mood)))
       && (!wantLength.value || (book.pages && (wantLength.value === 'short' ? book.pages < 300 : wantLength.value === 'mid' ? book.pages < 500 : book.pages >= 500)));
     const shown = books.filter(fits);
-    notes.value = { ...notes.value, ...Object.fromEntries(shown.map(book => [book.id, { lot: book.warnings, some: [], from: 'Hardcover' }])) };
+    notes.value = { ...notes.value, ...Object.fromEntries(shown.map(book => [book.id, standardNotes({ lot: book.warnings, some: [], from: 'Hardcover' })])) };
     moodResults.value = shown.map(book => ({ ...book, fromHardcover: true }));
     viaHardcover.value = true;
     hcFound.value = shown.length;

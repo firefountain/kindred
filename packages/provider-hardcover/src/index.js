@@ -66,15 +66,16 @@ export function filterFor({ moods = [], genres = [], subjects = [], subjectsAny 
   for (const mood of moods) parts.push(`moods:=${quoted([mood])}`);
   for (const genre of genres) parts.push(`genres:=${quoted([genre])}`);
   // A subject is a genre or a tag: "Zombies", "Post-apocalyptic", "Survival".
+  // Each entry is a name or a list of its spellings ("Post-Apocalyptic", "post apocalyptic").
+  const spellings = entry => (Array.isArray(entry) ? entry : [entry]);
+  const groupsOf = (list, anyOne) => (anyOne ? [list.flatMap(spellings)] : list.map(spellings));
   if (subjects.length) {
-    const groups = subjectsAny ? [subjects] : subjects.map(subject => [subject]);
-    for (const group of groups) parts.push(`(genres:=${quoted(group)} || tags:=${quoted(group)})`);
+    for (const group of groupsOf(subjects, subjectsAny)) parts.push(`(genres:=${quoted(group)} || tags:=${quoted(group)})`);
   }
   if (wanted.length) {
-    const groups = any ? [wanted] : wanted.map(topic => [topic]);
-    for (const group of groups) parts.push(`(content_warnings:=${quoted(group)} || tags:=${quoted(group)})`);
+    for (const group of groupsOf(wanted, any)) parts.push(`(content_warnings:=${quoted(group)} || tags:=${quoted(group)})`);
   }
-  if (without.length) parts.push(`content_warnings:!=${quoted(without)}`);
+  if (without.length) parts.push(`content_warnings:!=${quoted(without.flatMap(spellings))}`);
   if (LENGTHS[length]) parts.push(LENGTHS[length]);
   if (titles.length) parts.push(`title:=${quoted(titles)}`);
   if (ids.length) parts.push(`id:=[${ids.map(Number).filter(Number.isInteger).join(',')}]`);

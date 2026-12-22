@@ -43,3 +43,9 @@ test('sends the key as a bearer token and reports a refused key', async () => {
   const refused = createHardcoverProvider({ token: 'x', fetchImpl: async () => new Response('', { status: 401 }) });
   await assert.rejects(refused.me(), /did not accept the key/);
 });
+
+test('a standard name is searched in every spelling', async () => {
+  const { filterFor } = await import('../src/index.js');
+  const filter = filterFor({ subjects: [['Post-Apocalyptic', 'post apocalyptic'], ['Zombies']], with: [['Gore', 'graphic gore']], without: [['Suicide', 'suicide attempt']] });
+  assert.equal(filter, '(genres:=[`Post-Apocalyptic`,`post apocalyptic`] || tags:=[`Post-Apocalyptic`,`post apocalyptic`]) && (genres:=[`Zombies`] || tags:=[`Zombies`]) && (content_warnings:=[`Gore`,`graphic gore`] || tags:=[`Gore`,`graphic gore`]) && content_warnings:!=[`Suicide`,`suicide attempt`]');
+});

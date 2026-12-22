@@ -11,11 +11,12 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
+    "@kindred/tags": "workspace:*",
     "@kindred/ui": "workspace:*",
     "@vitejs/plugin-vue": "^5.2.4",
+    "lucide-vue-next": "^0.468.0",
     "vite": "^6.1.0",
-    "vue": "^3.5.18",
-    "lucide-vue-next": "^0.468.0"
+    "vue": "^3.5.18"
   },
   "devDependencies": {}
 }

@@ -3,7 +3,7 @@ import { computed, ref } from 'vue';
 import { KBookCover, KButton, KEmptyState, KPairMark } from '@kindred/ui';
 import ReadingBar from '../components/ReadingBar.vue';
 import CoverBadges from '../components/CoverBadges.vue';
-import { barOf, matchesMood, matchesTopics, moodsOf, paceOf, topicsOf } from '../library/storygraph.js';
+import { barOf, matchesMood, matchesTopics, moodsOf, paceOf, subjectsOfItem, topicSources } from '../library/storygraph.js';
 import { useReading } from '../composables/useReading.js';
 import { authorsLine, isMissingDetails, isOnKindle, plural } from '../library/books.js';
 
@@ -58,14 +58,34 @@ const STORY = [
 ];
 const story = ref([]);
 const short = ref(false);
-const withMood = item => matchesMood(item, moods.value, paces.value) && story.value.every(id => STORY.find(entry => entry.id === id).test(item)) && (!short.value || (item.storygraphPages && item.storygraphPages < SHORT)) && matchesTopics(item, topicFilter.value);
+const withMood = item => matchesMood(item, moods.value, paces.value) && aboutFits(item) && story.value.every(id => STORY.find(entry => entry.id === id).test(item)) && (!short.value || (item.storygraphPages && item.storygraphPages < SHORT)) && matchesTopics(item, topicFilter.value);
 const hasShort = computed(() => props.items.filter(inKind).some(item => item.storygraphPages && item.storygraphPages < SHORT));
+// About: standard genres and themes from every source; a book must have each one picked.
+const about = ref([]);
+const aboutChoices = computed(() => {
+  const counts = {};
+  for (const item of props.items.filter(inKind)) for (const { name, facet } of subjectsOfItem(item)) if (facet !== 'other') counts[name] = (counts[name] || 0) + 1;
+  return Object.entries(counts).sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0])).map(([name]) => name);
+});
+const allAbout = ref(false);
+const ABOUT_SHOWN = 14;
+const shownAbout = computed(() => (allAbout.value ? aboutChoices.value : aboutChoices.value.slice(0, ABOUT_SHOWN)).filter(name => !about.value.includes(name)).sort(byName));
+function aboutFits(item) {
+  if (!about.value.length) return true;
+  const own = new Set(subjectsOfItem(item).map(entry => entry.name));
+  return about.value.every(name => own.has(name));
+}
+const flipAbout = name => { about.value = about.value.includes(name) ? about.value.filter(entry => entry !== name) : [...about.value, name]; };
 // What's in it: each topic goes off, then "with", then "without".
 const topics = ref({});
 const topicChoices = computed(() => {
   const counts = {};
-  for (const item of props.items.filter(inKind)) for (const topic of topicsOf(item)) counts[topic] = (counts[topic] || 0) + 1;
-  return Object.entries(counts).sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0])).map(([topic]) => topic);
+  const standard = new Set();
+  for (const item of props.items.filter(inKind)) {
+    for (const { name, standard: known } of topicSources(item)) { counts[name] = (counts[name] || 0) + 1; if (known) standard.add(name); }
+  }
+  // Standard names first; DoesTheDogDie's own questions after them, under "All".
+  return Object.entries(counts).sort((left, right) => standard.has(right[0]) - standard.has(left[0]) || right[1] - left[1] || left[0].localeCompare(right[0])).map(([topic]) => topic);
 });
 const TOPICS_SHOWN = 16;
 const allTopics = ref(false);
@@ -95,8 +115,8 @@ const topicFilter = computed(() => ({
   any: topicAny.value,
 }));
 const topicLabel = topic => (topics.value[topic] === 'without' ? `no ${topic.toLowerCase()}` : topic.toLowerCase());
-const moodOn = computed(() => moods.value.length || paces.value.length || short.value || story.value.length || Object.keys(topics.value).length);
-const clearMoods = () => { moods.value = []; paces.value = []; short.value = false; story.value = []; topics.value = {}; };
+const moodOn = computed(() => about.value.length || moods.value.length || paces.value.length || short.value || story.value.length || Object.keys(topics.value).length);
+const clearMoods = () => { about.value = []; moods.value = []; paces.value = []; short.value = false; story.value = []; topics.value = {}; };
 const moodChoices = computed(() => {
   const counts = {};
   for (const item of props.items.filter(inKind)) for (const mood of moodsOf(item)) counts[mood] = (counts[mood] || 0) + 1;
@@ -158,6 +178,13 @@ function where(item) {
           <template v-if="hasShort"><span class="k-muted gap">Length</span><button type="button" class="chip" :aria-pressed="short" @click="short = !short">under {{ SHORT }} pages</button></template>
           <button v-if="moodOn" type="button" class="clear" @click="clearMoods">Clear</button>
           <KButton v-if="toFill.length && !sending" class="fill" @click="pickToFill">Pick {{ toFill.length === 1 ? 'it' : `these ${toFill.length}` }} for the Kindle</KButton>
+        </div>
+        <div v-if="aboutChoices.length" class="moods topics" role="group" aria-label="Filter by what the books are about: genres and themes from every source, in one set of names">
+          <span class="k-muted">About</span>
+          <button v-for="name in about" :key="`p${name}`" type="button" class="chip" aria-pressed="true" @click="flipAbout(name)">{{ name }}</button>
+          <span v-if="about.length && shownAbout.length" class="k-muted" aria-hidden="true">·</span>
+          <button v-for="name in shownAbout" :key="name" type="button" class="chip" aria-pressed="false" @click="flipAbout(name)">{{ name }}</button>
+          <button v-if="aboutChoices.length > ABOUT_SHOWN" type="button" class="clear" @click="allAbout = !allAbout">{{ allAbout ? 'Fewer' : `All ${aboutChoices.length}` }}</button>
         </div>
         <div v-if="topicChoices.length" class="moods topics" role="group" aria-label="Filter by what is in the books, from StoryGraph, Hardcover and DoesTheDogDie. Each topic goes on, then off as without, then clears.">
           <span class="k-muted">What’s in it</span>
