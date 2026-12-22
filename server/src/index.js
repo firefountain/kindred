@@ -136,14 +136,23 @@ export function createApp(options = {}) {
     try { await sendShelfItem(next.libraryId, next.item.id); console.log(`Up Next: sent “${next.item.title}” to the Kindle.`); }
     catch (error) { console.warn(`Up Next: “${next.item.title}” was not sent: ${error.message}`); }
   };
+  const storyGraphPages = createDiskCache(path.join(DATA_DIR, 'cache', 'storygraph-pages'), { maxBytes: 10 * 1024 * 1024 });
   const storygraph = options.storygraph || createStoryGraphShelf({
     store, reading, provider: storyGraphProvider, owned: ownedBooks, log: message => console.warn(message),
-    cache: createDiskCache(path.join(DATA_DIR, 'cache', 'storygraph-pages'), { maxBytes: 10 * 1024 * 1024 }),
+    cache: storyGraphPages,
     onFinished: () => { setTimeout(sendNextUpNext, 0); },
   });
   // Hardcover and DoesTheDogDie run after StoryGraph, and soon after a key is saved.
   const moreSources = options.moreSources || createMoreSources({
-    store, reading, onFinished: () => { setTimeout(sendNextUpNext, 0); }, keyFor: id => settings.keyFor(id), log: message => console.warn(message), taste: () => storygraph.taste(),
+    store, reading, onFinished: () => { setTimeout(sendNextUpNext, 0); },
+    // StoryGraph joins plain-word searches when they say a mood, pace or one of its genres.
+    searchStoryGraph: async parsed => {
+      if (!storyGraphProvider()) return [];
+      const genres = parsed.about.length ? (await storyGraphProvider().genres().catch(() => [])).filter(genre => parsed.about.some(name => name.toLowerCase() === String(genre).toLowerCase())) : [];
+      if (!parsed.moods.length && !parsed.paces.length && !genres.length) return [];
+      return storygraph.discover({ moods: parsed.moods, paces: parsed.paces, genres, length: parsed.length }, { cache: storyGraphPages });
+    },
+    keyFor: id => settings.keyFor(id), log: message => console.warn(message), taste: () => storygraph.taste(),
     cache: createDiskCache(path.join(DATA_DIR, 'cache', 'more-sources'), { maxBytes: 10 * 1024 * 1024 }),
   });
   let moreTimer = null;

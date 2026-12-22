@@ -55,3 +55,19 @@ test('spellings to ask a source with, and picks saved before', () => {
   assert.equal(standardPick('zombie'), 'Zombies');
   assert.equal(standardPick('animal death'), 'Animal death');
 });
+
+test('a search in plain words', async () => {
+  const { parseQuery, fitOf } = await import('../src/index.js');
+  const pick = parsed => ({ about: parsed.about, with: parsed.with, without: parsed.without, moods: parsed.moods, paces: parsed.paces, length: parsed.length, like: parsed.like });
+  assert.deepEqual(pick(parseQuery('end of world book with sexual themes')), { about: ['Post-Apocalyptic'], with: ['Sexual content'], without: [], moods: [], paces: [], length: '', like: '' });
+  assert.deepEqual(pick(parseQuery('dark zombie book, no rape, short')), { about: ['Zombies'], with: [], without: ['Sexual assault'], moods: ['dark'], paces: [], length: 'short', like: '' });
+  assert.deepEqual(pick(parseQuery('something like The Road but with more hope')), { about: [], with: [], without: [], moods: ['hopeful'], paces: [], length: '', like: 'The Road' });
+  assert.deepEqual(pick(parseQuery('fast-paced sci-fi without gore')), { about: ['Science Fiction'], with: [], without: ['Gore'], moods: [], paces: ['fast'], length: '', like: '' });
+  assert.deepEqual(parseQuery('a book about midwives in Patagonia').rest, ['patagonia']);
+
+  const midwife = { about: [{ name: 'Post-Apocalyptic' }, { name: 'Feminism' }], content: [{ name: 'Sexual content' }, { name: 'Pandemic/Epidemic' }] };
+  assert.equal(fitOf(midwife, parseQuery('end of the world with sexual themes')).fits, true);
+  assert.equal(fitOf(midwife, parseQuery('plague book')).fits, true);
+  assert.deepEqual(fitOf(midwife, parseQuery('end of the world, no sex')).clash, ['Sexual content']);
+  assert.deepEqual(fitOf(midwife, parseQuery('zombies after the end')).missing, ['Zombies']);
+});

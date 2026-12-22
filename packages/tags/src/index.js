@@ -252,7 +252,7 @@ const ABOUT = {
     'Self-Help': ['self help', 'personal growth'],
   },
   theme: {
-    Zombies: ['zombie', 'undead', 'living dead', 'zombie apocalypse', 'zombie fiction'],
+    Zombies: ['zombie', 'living dead', 'zombie apocalypse', 'zombie fiction'],
     Vampires: ['vampire'],
     Werewolves: ['werewolf', 'shifters', 'shapeshifters'],
     Aliens: ['extraterrestrial beings', 'life on other planets', 'human-alien encounters', 'alien', 'extraterrestrial', 'first contact', 'alien invasion'],
@@ -424,6 +424,57 @@ export const ABOUT_NAMES = [...facetOf.keys()];
 export const CONTENT_NAMES = Object.keys(CONTENT);
 export const FACETS = ['genre', 'theme', 'setting', 'audience', 'form', 'other'];
 
+/* ------------------------------------------------- from a book's own words */
+
+// What a description says outright: "a one-megaton blast", "the infected WILL
+// find you", "zombies just got another upgrade". Only plain cues, so a book is
+// not tagged for a word in passing.
+const TEXT_CUES = [
+  ['Post-Apocalyptic', /post.?apocalyp|\bapocalyp|end of the world|world (has )?ended|after the (fall|collapse|bombs?)|nuclear (war|holocaust|winter|apocalypse)|megaton|\bfallout\b|wasteland|eerie wastes|collapse of (civili[sz]ation|society)|civili[sz]ation (has )?(collapsed|crumbled|fallen)|deathlands|out of the ruins|in the ruins of/i],
+  ['Pandemic', /pandemic|epidemic|\bplague\b|pestilence|\bvirus\b|outbreak|contagion|new disease|a fever that|infected/i],
+  ['Zombies', /zombie|walking dead|the dead (rise|walk|return|come back)|flesh.eating/i],
+  ['Dystopian', /dystopi|totalitarian|oppressive (regime|government)|surveillance state|police state/i],
+  ['Survival', /\bsurviv(e|al|ing|ors?)\b|stay alive|fight to live/i],
+  ['Horror', /\bhorror\b|bram stoker|terrifying|nightmarish/i],
+  ['Monsters', /\bmonsters?\b|\bmutated\b|\bmutants?\b/i],
+  ['Climate Change', /\bdrought\b|climate change|global warming|rising seas|water (shortage|rationing)|taps? (run|ran|have run) dry|siccit/i],
+  ['War', /\bwar.torn\b|\bat war\b|world war|\bbattalion\b|civil war/i],
+  ['Military Fiction', /\bbattalion\b|\binfantry\b|\bplatoon\b|\bmarines\b/i],
+  ['Road Trip', /\bjourney\b|cross (a |the )?[\w\s,-]{0,30}(country|land|england|america|wasteland)|road trip|trek across/i],
+  ['Feminism', /patriarch|feminis|women's rights|women and children|childbirth/i],
+  ['Medicine', /midwife|\bdoctor\b|\bnurse\b|\bsurgeon\b/i],
+  ['Space', /spaceship|starship|\bgalaxy\b|\bplanets?\b|colony ship/i],
+  ['Aliens', /\baliens?\b|extraterrestrial|first contact/i],
+  ['Virtual Reality', /metaverse|virtual reality|cyberspace/i],
+  ['Artificial Intelligence', /artificial intelligence|\brobots?\b|\bandroids?\b/i],
+  ['Cyberpunk', /cyberpunk|hackers?\b/i],
+  ['Religion', /\bpreacher\b|religio|\bcults?\b|\bprophet\b/i],
+  ['Race', /\bracis|\bracial\b|\bblack girl\b/i],
+  ['Coming of Age', /coming.of.age|(thirteen|fourteen|fifteen|sixteen|seventeen).year.old/i],
+  ['Isolation', /last (man|woman|person|people) (on earth|alive)|alone in a world|completely alone/i],
+  ['Short Stories', /\b(new|short) stories\b|\banthology\b|collection of (short )?stories/i],
+  ['Romance', /\blove story\b|falls? in love/i],
+  ['Pandemic/Epidemic', /pandemic|epidemic|\bplague\b|pestilence|outbreak/i],
+  ['Cannibalism', /cannibal/i],
+];
+
+// How a description would put a subject, to search descriptions with: at most two phrases.
+const DESCRIBED_AS = {
+  'Post-Apocalyptic': ['post-apocalyptic', 'apocalypse'], Pandemic: ['pandemic', 'plague'], Zombies: ['zombies'],
+  Dystopian: ['dystopian'], Survival: ['survival', 'survivors'], 'Climate Change': ['climate change', 'drought'],
+  'Artificial Intelligence': ['artificial intelligence', 'robots'], 'Virtual Reality': ['virtual reality'], Aliens: ['aliens', 'alien invasion'],
+  'Coming of Age': ['coming-of-age'], Isolation: ['last man on earth', 'alone'], Feminism: ['women'], Medicine: ['doctor', 'midwife'],
+};
+export const describedAs = name => DESCRIBED_AS[name] || [name.toLowerCase()];
+
+/** Standard names a description states outright. */
+export function tagsFromText(text = '') {
+  // Lists in brackets ("horror (zombies, vampires…)") and quoted titles ("All You Zombies") are mentions, not the book.
+  const value = String(text || '').replace(/\([^)]{0,200}\)/g, ' ').replace(/["“][^"”]{0,80}["”]/g, ' ');
+  if (value.length < 40) return [];
+  return TEXT_CUES.filter(([, cue]) => cue.test(value)).map(([name]) => name);
+}
+
 /* ------------------------------------------------------------ one book */
 
 function merge(map, name, source, extra = {}) {
@@ -464,6 +515,11 @@ export function bookTags(item = {}) {
   for (const tag of item.storygraph?.genres || []) addAbout(tag.name || tag, 'StoryGraph');
   for (const tag of item.hardcover?.genres || []) addAbout(tag.name || tag, 'Hardcover');
   for (const tag of item.hardcover?.tags || []) addAbout(tag.name || tag, 'Hardcover');
+  // What the book's own description says, for books the sources barely tagged.
+  for (const name of tagsFromText(item.description)) {
+    if (isStandardContent(name)) merge(content, name, 'Description', { standard: true, details: [] });
+    else merge(about, name, 'Description', { facet: facetOfName(name) });
+  }
 
   const order = entry => FACETS.indexOf(entry.facet);
   return {
@@ -479,3 +535,163 @@ export const standardPick = raw => {
   const about = lookup(keyOf(raw));
   return about?.[0] || sentence(raw);
 };
+
+/* ------------------------------------------------- a search in plain words */
+
+// Everyday words for the standard names, on top of every name and spelling above.
+const SAYINGS = {
+  about: {
+    'Post-Apocalyptic': ['end of world', 'end of the world', 'after the end', 'after the apocalypse', 'world ended', 'world has ended', 'collapse', 'civilization collapse', 'societal collapse', 'wasteland'],
+    Dystopian: ['dystopia future', 'oppressive government', 'totalitarian'],
+    Horror: ['scary', 'creepy', 'spooky', 'terrifying', 'horror book'],
+    'Science Fiction': ['scifi', 'sci fi'],
+    Pandemic: ['plague', 'virus', 'disease', 'outbreak', 'pandemic', 'sickness'],
+    Zombies: ['zombie', 'walkers'],
+    Survival: ['survive', 'surviving', 'survivors', 'survivalist'],
+    Aliens: ['alien invasion', 'invasion'],
+    'Artificial Intelligence': ['robot', 'robots', 'ai'],
+    Space: ['space travel', 'spaceship', 'starship', 'in space'],
+    'Climate Change': ['climate', 'drought', 'flood', 'global warming'],
+    Feminism: ['women', 'feminist', 'female lead', 'strong women'],
+    'Coming of Age': ['growing up', 'teenager'],
+    Romance: ['love story', 'romantic', 'love'],
+    Thriller: ['thrilling', 'suspenseful', 'page turner'],
+    Mystery: ['whodunit', 'detective', 'murder mystery'],
+    'Historical Fiction': ['historical', 'history'],
+    Medicine: ['doctor', 'nurse', 'midwife', 'hospital'],
+    Religion: ['god', 'church', 'cult', 'faith', 'religious'],
+    'Found Family': ['found family'],
+    Isolation: ['alone', 'lonely', 'loneliness', 'last man', 'last woman', 'last person'],
+  },
+  content: {
+    'Sexual content': ['sexual themes', 'sexual', 'sex', 'sexy', 'steamy', 'spicy', 'smut', 'erotic', 'explicit', 'sex scenes'],
+    'Sexual assault': ['rape', 'sexual violence', 'sa'],
+    Gore: ['gory', 'gore', 'bloody', 'gruesome', 'splatter'],
+    Violence: ['violent', 'brutal'],
+    'Animal death': ['animal dies', 'dog dies', 'cat dies', 'pet dies', 'animals die'],
+    'Child death': ['kid dies', 'child dies', 'kids die', 'children die'],
+    Suicide: ['suicide'],
+    Cannibalism: ['cannibals', 'eating people'],
+    Torture: ['tortured'],
+    'Drug use': ['drugs', 'drug'],
+    Cursing: ['swearing', 'profanity', 'bad language'],
+  },
+  moods: {
+    dark: ['dark', 'bleak', 'grim', 'grimdark', 'disturbing', 'gritty', 'creepy'],
+    sad: ['sad', 'heartbreaking', 'depressing', 'tearjerker', 'gutting'],
+    tense: ['tense', 'gripping', 'intense', 'suspenseful', 'edge of my seat'],
+    hopeful: ['hopeful', 'uplifting', 'optimistic', 'hope'],
+    funny: ['funny', 'hilarious', 'humorous', 'witty'],
+    lighthearted: ['lighthearted', 'light', 'cozy', 'fun', 'feel good'],
+    emotional: ['emotional', 'moving', 'touching'],
+    reflective: ['reflective', 'thoughtful', 'thought provoking', 'philosophical'],
+    adventurous: ['adventurous', 'action packed', 'exciting'],
+    mysterious: ['mysterious', 'eerie', 'atmospheric'],
+    challenging: ['challenging', 'dense', 'difficult'],
+    inspiring: ['inspiring', 'inspirational'],
+    informative: ['informative', 'educational'],
+    relaxing: ['relaxing', 'calm', 'cosy', 'comforting'],
+  },
+  paces: { fast: ['fast', 'fast paced', 'quick paced', 'pacy', 'unputdownable'], slow: ['slow', 'slow paced', 'slow burning'], medium: ['medium paced'] },
+  lengths: { short: ['short', 'quick read', 'quick', 'short read', 'under 300 pages', 'novella', 'not too long'], long: ['long', 'doorstopper', 'chunky', 'epic length', 'big book'] },
+};
+const STOP = new Set(['a', 'an', 'the', 'book', 'books', 'novel', 'novels', 'story', 'stories', 'with', 'about', 'that', 'has', 'have', 'having',
+  'lots', 'lot', 'of', 'some', 'me', 'find', 'i', 'want', 'wanna', 'like', 'something', 'anything', 'where', 'set', 'in', 'and', 'or', 'but',
+  'is', 'are', 'it', 'its', 'please', 'show', 'give', 'any', 'kind', 'sort', 'type', 'feel', 'feeling', 'read', 'to', 'for', 'theme', 'themes',
+  'involving', 'featuring', 'includes', 'including', 'plenty', 'heavy', 'on', 'very', 'really', 'more', 'much', 'bit', 'little', 'kinda', 'ish', 'good', 'great']);
+const NEGATE = /^(no|not|without|avoid|avoiding|minus|zero|skip|nothing|never|free|exclude|excluding|don't|dont|nope)$/;
+
+let phrases = null;
+function phraseBook() {
+  if (phrases) return phrases;
+  phrases = new Map();
+  const put = (text, entry) => { const id = keyOf(text); if (id && !phrases.has(id)) phrases.set(id, entry); };
+  // Everyday words first, then every standard name and spelling.
+  for (const [kind, names] of Object.entries(SAYINGS)) for (const [name, words] of Object.entries(names)) for (const word of [name, ...words]) put(word, { kind, name });
+  for (const [facet, names] of Object.entries(ABOUT)) for (const [name, aliases] of Object.entries(names)) for (const word of [name, ...aliases]) put(word, { kind: 'about', name, facet });
+  for (const [name, aliases] of Object.entries(CONTENT)) for (const word of [name, ...aliases]) put(word, { kind: 'content', name });
+  return phrases;
+}
+
+/**
+ * Reads a search in plain words, such as "end of the world book with sexual
+ * themes, no gore, short", into Kindred's filters: about (subjects), with and
+ * without (what's in it), moods, paces, length, and the words it did not know.
+ * "like <title>" asks for books like that one. `understood` says how each
+ * phrase was read, in order.
+ */
+export function parseQuery(text) {
+  const out = { about: [], with: [], without: [], moods: [], paces: [], length: '', like: '', rest: [], understood: [] };
+  let query = String(text || '').trim();
+  const like = /\b(?:like|similar to|in the vein of|reminds? me of)\s+["“]?([^,"”;]+?)["”]?\s*(?:,|;|$|\bbut\b|\bwith\b|\bwithout\b)/i.exec(query);
+  if (like && !/^(a|an|the)?\s*(book|books|something|that|this)\b/i.test(like[1].trim())) {
+    out.like = like[1].trim();
+    out.understood.push({ text: like[0].replace(/[,;]$/, '').trim(), as: `Like ${out.like}`, kind: 'like' });
+    query = query.replace(like[0], ' , ');
+  }
+  const book = phraseBook();
+  const add = (list, name) => { if (!list.includes(name)) list.push(name); };
+  // Pieces between commas and joining words; a "no" or "without" holds until the next one.
+  const pieces = query.toLowerCase().replace(/[’']/g, "'").split(/\s*(?:[,;.!?]|\bbut\b|\band\b|\bwith\b|\bthat has\b|\bplus\b)\s*/);
+  for (const piece of pieces) {
+    const words = keyOf(piece).split(' ').filter(Boolean);
+    let negative = false;
+    let index = 0;
+    while (index < words.length) {
+      if (NEGATE.test(words[index])) { negative = true; index += 1; continue; }
+      let match = null;
+      for (let size = Math.min(5, words.length - index); size > 0 && !match; size -= 1) {
+        const span = words.slice(index, index + size).join(' ');
+        const found = book.get(span);
+        if (found && !(size === 1 && STOP.has(span))) match = { found, size, span };
+      }
+      if (!match) {
+        if (!STOP.has(words[index]) && words[index].length > 2) out.rest.push(words[index]);
+        index += 1;
+        continue;
+      }
+      const { found, size, span } = match;
+      index += size;
+      let { kind, name } = found;
+      // "no war": a topic to keep out; "war": a subject.
+      if (negative && kind === 'about' && contentByKey.has(keyOf(name))) { kind = 'content'; name = contentByKey.get(keyOf(name)); }
+      if (negative && kind === 'about') { add(out.without, name); out.understood.push({ text: `no ${span}`, as: `not about ${name}`, kind: 'without' }); continue; }
+      if (kind === 'content') {
+        add(negative ? out.without : out.with, name);
+        out.understood.push({ text: negative ? `no ${span}` : span, as: negative ? `no ${name.toLowerCase()}` : name, kind: negative ? 'without' : 'with' });
+      } else if (kind === 'about') {
+        add(out.about, name);
+        out.understood.push({ text: span, as: name, kind: 'about' });
+      } else if (kind === 'moods') {
+        add(out.moods, name);
+        out.understood.push({ text: span, as: `${name} mood`, kind: 'mood' });
+      } else if (kind === 'paces') {
+        add(out.paces, name);
+        out.understood.push({ text: span, as: `${name}-paced`, kind: 'pace' });
+      } else if (kind === 'lengths') {
+        out.length = name;
+        out.understood.push({ text: span, as: name === 'short' ? 'under 300 pages' : '500 pages or more', kind: 'length' });
+      }
+    }
+  }
+  // "without" may also have said what is about: a subject ruled out stays a topic to keep out.
+  out.rest = [...new Set(out.rest)];
+  return out;
+}
+
+// A subject a book's "what's in it" also shows: a plague book noted for its pandemic is about one.
+const SAME = { Pandemic: 'Pandemic/Epidemic', War: 'War', Religion: 'Religion', Slavery: 'Slavery', Grief: 'Grief', 'Mental Health': 'Mental illness', Colonialism: 'Colonisation', Cults: 'Religion' };
+/** How well a book's standard tags fit a parsed search: { fits, score, missing, clash }. */
+export function fitOf(tags, parsed, { moods = [], pages = 0 } = {}) {
+  const content = new Set(tags.content.map(entry => entry.name));
+  const about = new Set([...tags.about.map(entry => entry.name), ...Object.keys(SAME).filter(name => content.has(SAME[name]))]);
+  const own = new Set(moods);
+  const missing = [];
+  let score = 0;
+  for (const name of parsed.about) { if (about.has(name)) score += 2; else missing.push(name); }
+  for (const name of parsed.with) { if (content.has(name)) score += 2; else missing.push(name); }
+  for (const mood of parsed.moods) { if (own.has(mood)) score += 1; else missing.push(mood); }
+  const clash = parsed.without.filter(name => content.has(name) || about.has(name));
+  if (parsed.length && pages) { if ((parsed.length === 'short' && pages < 300) || (parsed.length === 'long' && pages >= 500)) score += 1; else missing.push(parsed.length); }
+  return { fits: !clash.length && !missing.length, score: clash.length ? -1 : score, missing, clash };
+}

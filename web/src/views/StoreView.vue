@@ -3,14 +3,14 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { KBookCover, KButton, KEmptyState } from '@kindred/ui';
 import { authorsLine, ago, formatBytes, plural } from '../library/books.js';
-import { topicName, topicSources } from '../library/storygraph.js';
-import { standardContent } from '@kindred/tags';
-import { discoverOnHardcover, getHardcoverSubjects, getSourcesStatus, likeOnHardcover, matchOnHardcover } from '../api/sources.js';
+import { moodsOf, topicName, topicSources } from '../library/storygraph.js';
+import { bookTags, fitOf, parseQuery, standardAbout, standardContent } from '@kindred/tags';
+import { askHardcover, discoverOnHardcover, getHardcoverSubjects, getSourcesStatus, likeOnHardcover, matchOnHardcover } from '../api/sources.js';
 import { discoverOnStoryGraph, getContentNotes, getPopular, getStoryGraphMoods, getStoryGraphShelfStatus, peekStoryGraph, wantBookOnStoryGraph, wantOnStoryGraph } from '../api/storygraph.js';
 
 const props = defineProps({ shelfItems: { type: Array, required: true }, find: { type: String, default: '' }, like: { type: String, default: '' } });
 // `arrived` fires once a download has landed, so the shelf can be reloaded.
-const emit = defineEmits(['arrived', 'settings']);
+const emit = defineEmits(['arrived', 'settings', 'open']);
 
 const status = ref({ configured: false, keyConfigured: false, reachable: false });
 // Coming back to the Store shows the last search again; the server has it saved.
@@ -225,6 +225,70 @@ const moodEnd = ref(false);
 const WANT_MATCHES = 10;
 const MAX_PAGES = 8;
 const scan = ref(null);
+// A result's genres and tags in the standard names, not the sources' shelf names.
+const aboutTags = book => [...new Set([...(book.genres || []), ...(book.tags || [])].flatMap(tag => standardAbout(tag)).filter(found => typeof found === 'string'))]
+  .filter(name => !/^(Fiction|Nonfiction)$/.test(name)).slice(0, 4);
+// Describe it: a search in plain words, read into the filters below and run.
+const describe = ref('');
+const asked = ref(null); // what the last description was read as
+const loosened = ref(false);
+async function ask() {
+  const parsed = parseQuery(describe.value);
+  asked.value = parsed;
+  loosened.value = false;
+  refineOpen.value = false;
+  const shelfLike = parsed.like && likeChoices.value.find(item => item.title.toLowerCase().includes(parsed.like.toLowerCase()));
+  wantMoods.value = parsed.moods.filter(mood => !sgChoices.value.moods.length || sgChoices.value.moods.includes(mood));
+  // Pace is StoryGraph's alone and makes the search slow there; with Hardcover it only ranks.
+  wantPaces.value = hcReady.value ? [] : parsed.paces;
+  wantLength.value = parsed.length;
+  wantGenre.value = '';
+  subjects.value = parsed.about;
+  subjectsAny.value = false;
+  topicPicks.value = Object.fromEntries([...parsed.with.map(name => [name, 'with']), ...parsed.without.map(name => [name, 'without'])]);
+  topicAny.value = false;
+  likeItem.value = shelfLike ? shelfLike.id : '';
+  // Words it knew no tag for, or a book not on the shelf, are searched as words.
+  about.value = [...(parsed.like && !shelfLike ? [parsed.like] : []), ...(parsed.about.length || parsed.with.length || parsed.moods.length ? [] : parsed.rest)].join(' ');
+  // With Hardcover, the server does the whole search: tags, then descriptions, each book checked.
+  if (hcReady.value && !shelfLike) return askOnHardcover();
+  if (!anyFilter.value) { moodProblem.value = 'Kindred could not tell what to look for. Try words like “end of the world”, “dark”, “no gore”, “short”.'; return; }
+  await findByMood();
+  // Nothing has all of it: any of the subjects and topics instead, best fits first.
+  if (hcReady.value && !moodResults.value.length && !likeItem.value && (parsed.about.length + parsed.with.length > 1)) {
+    subjectsAny.value = parsed.about.length > 1;
+    topicAny.value = parsed.with.length > 1;
+    loosened.value = true;
+    moodProblem.value = '';
+    await findByMood();
+  }
+}
+const UNDERSTOOD_CLASS = { without: 'without', like: 'like' };
+const refineOpen = ref(true);
+const askSources = ref('');
+const sourcesOf = book => book.sources?.length ? book.sources : [book.fromHardcover ? 'Hardcover' : 'StoryGraph'];
+async function askOnHardcover() {
+  if (moodBusy.value) return;
+  moodBusy.value = true;
+  moodProblem.value = '';
+  showHidden.value = false;
+  try {
+    const answer = await askHardcover(describe.value, sortBy.value);
+    asked.value = answer.parsed;
+    loosened.value = answer.loosened;
+    notes.value = { ...notes.value, ...Object.fromEntries(answer.books.map(book => [book.id, standardNotes({ lot: book.warnings, some: [], from: 'Hardcover' })])) };
+    moodResults.value = answer.books.map(book => ({ ...book, fromHardcover: true }));
+    // The topics were checked on the server, descriptions included; the list shows them all.
+    topicPicks.value = {};
+    viaHardcover.value = true;
+    hcFound.value = answer.found;
+    askSources.value = Object.entries(answer.sources || {}).map(([name, count]) => `${count} from ${name}`).join(', ');
+    moodPage.value = 1;
+    moodEnd.value = true;
+    if (!answer.books.length) moodProblem.value = 'Nothing on Hardcover, Open Library or StoryGraph fits that. Try fewer things, or other words.';
+  } catch (error) { moodProblem.value = error.message; moodResults.value = []; }
+  finally { moodBusy.value = false; }
+}
 async function findByMood(more = false) {
   if (moodBusy.value || moreBusy.value || !anyFilter.value) return;
   const busy = more ? moreBusy : moodBusy;
@@ -320,7 +384,8 @@ function findCopies(book) {
 }
 async function want(book) {
   wanted.value = { ...wanted.value, [book.id]: 'adding' };
-  try { await (book.fromHardcover ? wantBookOnStoryGraph(book) : wantOnStoryGraph(book.id)); wanted.value = { ...wanted.value, [book.id]: 'done' }; }
+  // Found on StoryGraph itself: its own id; otherwise StoryGraph is searched by title.
+  try { await (book.storygraphId ? wantOnStoryGraph(book.storygraphId) : book.fromHardcover ? wantBookOnStoryGraph(book) : wantOnStoryGraph(book.id)); wanted.value = { ...wanted.value, [book.id]: 'done' }; }
   catch (error) { wanted.value = { ...wanted.value, [book.id]: '' }; moodProblem.value = error.message; }
 }
 // A result with no cover borrows StoryGraph's when it is plainly the same book.
@@ -514,6 +579,21 @@ onBeforeUnmount(stopPolling);
       </div>
 
       <section v-if="mode === 'mood'" class="by-mood" aria-label="Find books by mood, from StoryGraph">
+        <form class="describe" role="search" @submit.prevent="ask">
+          <label class="label" for="describe-it">Describe it</label>
+          <input id="describe-it" v-model="describe" type="search" class="k-input" placeholder="end of the world, sexual themes, dark, no gore, short… or like The Road but hopeful">
+          <KButton type="submit" variant="primary" :working="moodBusy" :disabled="!describe.trim()">{{ moodBusy ? 'Looking' : 'Find' }}</KButton>
+        </form>
+        <div v-if="asked" class="understood" aria-live="polite">
+          <span class="k-muted small">Read as</span>
+          <span v-for="entry in asked.understood" :key="entry.text + entry.as" class="chip" :class="UNDERSTOOD_CLASS[entry.kind]" :title="`“${entry.text}”`">{{ entry.as }}</span>
+          <span v-if="!asked.understood.length" class="k-muted small">nothing Kindred has a tag for</span>
+          <span v-if="asked.rest.length" class="k-muted small">· {{ asked.understood.length ? 'not used' : 'searched as words' }}: {{ asked.rest.join(', ') }}</span>
+          <span v-if="hcReady && asked.paces.length" class="k-muted small">· pace only ranks, Hardcover has none</span>
+          <span v-if="loosened" class="k-muted small">· nothing had all of it, so these have most of it</span>
+        </div>
+        <details class="refine" :open="refineOpen" @toggle="refineOpen = $event.target.open">
+        <summary>{{ asked ? 'Refine by hand' : 'Or pick it by hand' }}</summary>
         <p class="k-muted">{{ hcReady ? 'Start from a book you liked, or say what it should be about and how it should feel. Results are ranked by what is on your shelf.' : 'Pick how you want the book to feel. StoryGraph finds books its readers describe that way; then find a copy here.' }}</p>
         <template v-if="hcReady">
           <div class="choice">
@@ -573,12 +653,14 @@ onBeforeUnmount(stopPolling);
             <label class="label" for="sort-by">Order</label>
             <select id="sort-by" v-model="sortBy" class="k-input genre"><option v-for="[value, label] in SORTS" :key="value" :value="value">{{ label }}</option></select>
           </template>
-          <KButton variant="primary" :working="moodBusy" :disabled="!anyFilter" @click="findByMood()">{{ moodBusy ? (scan ? 'Looking through StoryGraph' : 'Looking. StoryGraph is slow, about ten seconds') : 'Find books' }}</KButton>
+          <KButton variant="primary" :working="moodBusy" :disabled="!anyFilter" @click="asked = null; findByMood()">{{ moodBusy ? (scan ? 'Looking through StoryGraph' : 'Looking. StoryGraph is slow, about ten seconds') : 'Find books' }}</KButton>
         </div>
+        </details>
         <p v-if="moodProblem" class="k-alarm" role="alert">{{ moodProblem }}</p>
-        <p v-if="hcReady" class="k-muted small">{{ wantPaces.length ? 'Pace is StoryGraph’s alone, so this search runs there; Hardcover checks what’s in each page of books.' : 'Searching Hardcover: moods, genre, length and what’s in it, all at once.' }}</p>
+        <p v-if="hcReady && !asked" class="k-muted small">{{ wantPaces.length ? 'Pace is StoryGraph’s alone, so this search runs there; Hardcover checks what’s in each page of books.' : 'Searching Hardcover: moods, genre, length and what’s in it, all at once.' }}</p>
         <p v-if="viaHardcover && moodResults.length && !moodBusy" class="k-muted small">
           <template v-if="likeItem && likeTitle">{{ hcFound }} books readers of {{ likeTitle }} also liked, {{ SORTS.find(([value]) => value === sortBy)[1].toLowerCase() }}.</template>
+          <template v-else-if="asked">{{ hcFound }} books fit that<template v-if="askSources">: {{ askSources }}</template>. {{ SORTS.find(([value]) => value === sortBy)[1] }} first; books readers tagged that way before ones only their description backs.</template>
           <template v-else>{{ hcFound.toLocaleString() }} books on Hardcover fit; showing {{ SORTS.find(([value]) => value === sortBy)[1].toLowerCase() }}.</template>
           <template v-if="softMoods"> Few had all those moods, so the moods rank them instead of ruling books out.</template>
         </p>
@@ -596,10 +678,12 @@ onBeforeUnmount(stopPolling);
             <div class="what">
               <h2><a class="k-book-title" :href="book.url" target="_blank" rel="noopener">{{ book.title }}</a></h2>
               <p>{{ authorsLine(book) }}</p>
-              <p class="sg-chips"><span v-for="mood in book.moods.slice(0, 4)" :key="mood">{{ mood }}</span><span v-if="book.pace" class="pace">{{ book.pace }}-paced</span><span v-for="tag in book.tags.filter(tag => !/^(non-?)?fiction$/i.test(tag)).slice(0, 3)" :key="tag" class="tag">{{ tag }}</span></p>
-              <p class="k-data k-muted"><span class="source" :title="book.fromHardcover ? 'Found on Hardcover' : 'Found on StoryGraph'">{{ book.fromHardcover ? 'Hardcover' : 'StoryGraph' }}</span>{{ [book.year, book.pages && `${book.pages} pages`].filter(Boolean).join(' · ') }}</p>
+              <p class="sg-chips"><span v-for="mood in book.moods.slice(0, 4)" :key="mood">{{ mood }}</span><span v-if="book.pace" class="pace">{{ book.pace }}-paced</span><span v-for="tag in aboutTags(book)" :key="tag" class="tag">{{ tag }}</span></p>
+              <p class="k-data k-muted"><span v-for="name in sourcesOf(book)" :key="name" class="source" :title="`Found on ${name}`">{{ name }}</span>{{ [book.year, book.pages && `${book.pages} pages`].filter(Boolean).join(' · ') }}</p>
               <p v-if="showHidden && !fitsTopics(book)" class="k-alarm small">{{ whyHidden(book) }}</p>
               <p v-if="book.why" class="k-muted small why">{{ book.why }}</p>
+              <p v-if="book.byDescription" class="k-muted small">Readers have not tagged it that way; its description says so.</p>
+              <p v-if="book.missing?.length" class="k-muted small">Has most of it; no {{ book.missing.join(', ').toLowerCase() }}</p>
               <p v-if="notes[book.id]?.lot.length || notes[book.id]?.some.length" class="notes">
                 <span class="k-muted">In it, from {{ notes[book.id].from || 'StoryGraph' }}</span>
                 <span v-for="topic in openNotes[book.id] ? notes[book.id].lot : notes[book.id].lot.slice(0, 8)" :key="`l${topic}`" class="lot">{{ topic }}</span>
@@ -713,6 +797,15 @@ onBeforeUnmount(stopPolling);
 .about { width: 320px; }
 .subjects .add-subject { display: inline-flex; }
 .why { margin-top: 2px; }
+.describe { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.describe input { flex: 1 1 360px; }
+.understood { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+.understood .chip { cursor: default; text-transform: none; }
+.understood .chip.without { text-decoration: line-through; }
+.understood .chip.like { border-style: dashed; }
+.refine { margin: 6px 0 10px; }
+.refine > summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
+.link { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .source { display: inline-block; margin-right: 8px; padding: 0 6px; border: 1px solid var(--k-line); border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .topics .find-topic, .subjects .find-topic { width: 150px; padding: 4px 8px; font-size: 13px; }
 .topics .sep { color: var(--k-mid); }

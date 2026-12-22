@@ -434,7 +434,7 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     @store="findInStore"
     @like="likeInStore"
   />
-  <StoreView v-else-if="view === 'store'" :shelf-items="items" :find="storeQuery" :like="storeLike" @arrived="reloadShelf" @settings="show('settings')" />
+  <StoreView v-else-if="view === 'store'" :shelf-items="items" :find="storeQuery" :like="storeLike" @arrived="reloadShelf" @settings="show('settings')" @open="item => choose(item, activeLibraryId)" />
   <ForYouView v-else-if="view === 'foryou'" @store="findInStore" @settings="show('settings')" />
   <ReadingView v-else-if="view === 'reading'" :scanning="scanning" :kindle-status="kindleStatus" @open="openReading" @scan="scanKindle" @shelf="show('shelf')" />
   <SettingsView v-else-if="view === 'settings'" />

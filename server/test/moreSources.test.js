@@ -154,3 +154,31 @@ test('sync takes finishes, pauses and progress from Hardcover', async () => {
   assert.equal(libraries.lib_local.items[1].storygraphHold.status, 'paused');
   assert.equal(state.pulled, 3);
 });
+
+test('a search in plain words finds books by their tags and by their own description', async () => {
+  const book = (id, extra) => ({ id, title: ['Ash', 'Dust', 'Ember'][id - 1], authors: ['A'], genres: [], tags: [], warnings: [], moods: [], readers: 100, description: '', ...extra });
+  const asked = [];
+  const libraries = { lib_local: { id: 'lib_local', items: [] } };
+  const sources = createMoreSources({
+    store: { read: () => ({ libraries }), updateItem: () => {} }, keyFor: id => (id === 'hardcover' ? 'k' : ''), pause: async () => {}, now: () => 1000,
+    searchOpenLibrary: async () => [{ id: 'ol:1', title: 'Cinder', authors: ['B'], subjects: ['Post-apocalyptic fiction'], genres: [], tags: [], warnings: [], moods: [] }],
+    makeHardcover: () => ({
+      match: async wanted => wanted.map(() => ({ id: '9', title: 'Cinder', authors: ['B'], genres: [], tags: [], warnings: ['Sexual content'], moods: [], description: '' })),
+      discover: async options => {
+        asked.push(options);
+        if (options.described) return { books: [book('2', { warnings: ['Sexual content'], description: 'After the apocalypse, survivors roam the wasteland.' }), book('3', { warnings: ['Sexual content'], description: 'An apocalypse of the heart: a love story.' })], found: 2 };
+        return { books: [book('1', { genres: ['Post-Apocalyptic'], warnings: ['Sexual content'] })], found: 1 };
+      },
+    }),
+  });
+  const answer = await sources.ask('end of world book with sexual themes');
+  assert.deepEqual(answer.parsed.about, ['Post-Apocalyptic']);
+  assert.ok(asked[0].subjects[0].includes('post apocalyptic'));
+  assert.ok(asked.some(options => options.described === 'apocalypse'));
+  // Book 3 only says "apocalypse" in passing: the description check keeps it out unless nothing better turns up.
+  assert.deepEqual(answer.books.map(entry => entry.id).sort(), ['1', '2', '3', '9'].filter(id => id !== '3' || answer.loosened));
+  // Open Library found it; its Hardcover copy said what is in it.
+  assert.deepEqual(answer.books.find(entry => entry.id === '9').sources, ['Open Library']);
+  assert.equal(answer.books.find(entry => entry.id === '2').byDescription, true);
+  assert.equal(answer.books[0].description, undefined);
+});

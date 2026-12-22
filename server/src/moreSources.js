@@ -1,7 +1,7 @@
 import express from 'express';
 import { createHardcoverProvider } from '@kindred/provider-hardcover';
 import { createDoesTheDogDieProvider } from '@kindred/provider-doesthedogdie';
-import { spellingsOf, standardAbout, standardContent } from '@kindred/tags';
+import { bookTags, describedAs, fitOf, parseQuery, spellingsOf, standardAbout, standardContent } from '@kindred/tags';
 import { bookKey, collapseSeries } from './storygraphShelf.js';
 
 /**
@@ -101,6 +101,21 @@ export function rankBooks(books, profile, { sort = 'for-you', like = null, have 
   return scored.sort((a, b) => b.score - a.score);
 }
 
+/** Open Library's books with every subject asked (any spelling of each), most read first. */
+export async function openLibraryBySubject(parsed, { fetchImpl = fetch } = {}) {
+  const clause = name => `subject:(${spellingsOf(name).slice(0, 6).map(spelling => `"${spelling.toLowerCase().replace(/"/g, '')}"`).join(' OR ')})`;
+  const q = parsed.about.slice(0, 3).map(clause).join(' AND ');
+  const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=key,title,author_name,subject,readinglog_count,first_publish_year,number_of_pages_median,cover_i&sort=readinglog&limit=40`;
+  const response = await fetchImpl(url, { headers: { 'user-agent': 'Kindred (personal book manager)' }, signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error(`Open Library answered ${response.status}`);
+  const { docs = [] } = await response.json();
+  return docs.map(doc => ({
+    id: `ol:${doc.key}`, title: doc.title, authors: doc.author_name || [], year: doc.first_publish_year || null, pages: doc.number_of_pages_median || null,
+    subjects: (doc.subject || []).slice(0, 60), readers: doc.readinglog_count || 0, url: `https://openlibrary.org${doc.key}`,
+    coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg` : '', genres: [], tags: [], warnings: [], moods: [],
+  }));
+}
+
 const RANK = { 'to-read': 1, 'did-not-finish': 2, paused: 2, 'currently-reading': 3, read: 4 };
 /**
  * Where Kindred has a book: your reading on the Kindle first, then a pause or
@@ -115,7 +130,7 @@ export function kindredStatus(item, record) {
   return status || item.storygraphStatus || (item.upNext ? 'to-read' : null);
 }
 
-export function createMoreSources({ store, keyFor, reading = null, onFinished = () => {}, taste = null, now = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), gapMs = 1200, dddGapMs = 4000, log = () => {}, cache = null, makeHardcover = token => createHardcoverProvider({ token }), makeDdd = apiKey => createDoesTheDogDieProvider({ apiKey }) }) {
+export function createMoreSources({ store, keyFor, searchStoryGraph = null, searchOpenLibrary = parsed => openLibraryBySubject(parsed), reading = null, onFinished = () => {}, taste = null, now = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), gapMs = 1200, dddGapMs = 4000, log = () => {}, cache = null, makeHardcover = token => createHardcoverProvider({ token }), makeDdd = apiKey => createDoesTheDogDieProvider({ apiKey }) }) {
   const state = { running: false, done: 0, total: 0, foundHardcover: 0, foundDdd: 0, at: null, error: '' };
   const syncState = { running: false, at: null, pushed: 0, pulled: 0, error: '' };
   let queue = Promise.resolve();
@@ -265,6 +280,90 @@ export function createMoreSources({ store, keyFor, reading = null, onFinished = 
     const ranked = rankBooks(answer.books, mine, { sort, have: have(), relevance: Boolean(options.about) });
     return { books: ranked, found: answer.found, more: answer.more, soft };
   }
+
+  /**
+   * A search in plain words ("end of the world book with sexual themes") across
+   * every source at once: Hardcover by tags and by what descriptions say, Open
+   * Library by its library subjects, StoryGraph by mood, pace and genre. Books
+   * from the others get what's in them from their Hardcover copy; every book is
+   * checked against everything asked before it is kept.
+   */
+  async function ask(text, { sort = 'for-you' } = {}) {
+    const hc = needHardcover();
+    const parsed = parseQuery(text);
+    const asked = parsed.about.length + parsed.with.length + parsed.without.length + parsed.moods.length + (parsed.length ? 1 : 0);
+    if (!asked && !parsed.like) {
+      // Nothing Kindred has a tag for: Hardcover's own word search.
+      const answer = parsed.rest.length ? await pool(hc, { about: parsed.rest.join(' ') }, 1) : { books: [], found: 0 };
+      return { parsed, books: rankBooks(answer.books, profile(), { sort, have: have(), relevance: true }).map(book => ({ ...lean(book), sources: ['Hardcover'] })), found: answer.found, loosened: false, sources: { Hardcover: answer.books.length } };
+    }
+    const content = { with: parsed.with, without: parsed.without, length: parsed.length };
+    const fromHardcover = async () => {
+      const runs = [() => pool(hc, withSpellings({ ...content, subjects: parsed.about, moods: parsed.moods }), 1)];
+      // Books a source never tagged that way, whose description says it.
+      for (const name of parsed.about.slice(0, 3)) for (const words of describedAs(name)) runs.push(() => pool(hc, withSpellings({ ...content, described: words }), 1));
+      const out = [];
+      for (const run of runs) {
+        try { out.push(...(await run()).books); } catch (error) { if (error.code === 'busy') break; throw error; }
+      }
+      return out;
+    };
+    const quietly = promise => promise.catch(error => { log(`Search: ${error.message}`); return []; });
+    const [hcBooks, olBooks, sgBooks] = await Promise.all([
+      fromHardcover(),
+      quietly(parsed.about.length ? searchOpenLibrary(parsed) : Promise.resolve([])),
+      quietly(searchStoryGraph ? searchStoryGraph(parsed) : Promise.resolve([])),
+    ]);
+
+    // One entry per book; the others borrow their Hardcover copy's tags, warnings and description.
+    const byKey = new Map();
+    const add = (book, source, copy = null) => {
+      const id = bookKey(book.title, book.authors || []);
+      const entry = byKey.get(id) || { book: copy || book, sources: [], extra: { tags: [], subjects: [], moods: [] } };
+      if (!entry.sources.includes(source)) entry.sources.push(source);
+      if (copy && entry.book !== copy && !entry.sources.includes('Hardcover')) entry.book = { ...copy, coverUrl: copy.coverUrl || book.coverUrl };
+      entry.extra.subjects.push(...(book.subjects || []));
+      if (source === 'StoryGraph') entry.extra.tags.push(...(book.tags || []));
+      entry.extra.moods.push(...(source === 'StoryGraph' ? book.moods || [] : []));
+      if (source === 'StoryGraph') Object.assign(entry, { storygraphId: book.id, pace: book.pace });
+      byKey.set(id, entry);
+    };
+    for (const book of hcBooks) add(book, 'Hardcover');
+    const others = [...olBooks.map(book => [book, 'Open Library']), ...sgBooks.map(book => [book, 'StoryGraph'])];
+    const copies = others.length ? await match(others.map(([book]) => ({ title: book.title, authors: book.authors || [] })).slice(0, 60)).catch(() => []) : [];
+    others.forEach(([book, source], index) => add(book, source, copies[index] || null));
+
+    const checked = [...byKey.values()].map(entry => {
+      const { book, extra } = entry;
+      // Each source under its own name: Hardcover's tags, StoryGraph's genres, Open Library's subjects.
+      const tags = bookTags({
+        tags: extra.subjects,
+        storygraph: { genres: extra.tags },
+        hardcover: { genres: book.genres || [], tags: book.tags || [], warnings: (book.warnings || []).map(name => ({ name })) },
+        description: book.description,
+      });
+      const moods = [...new Set([...(book.moods || []), ...extra.moods])];
+      // Readers tagged it that way (Hardcover, StoryGraph, or two sources agreeing), or only a description or open subject list says so.
+      const tagged = new Set([...tags.about, ...tags.content].filter(found => found.sources.includes('Hardcover') || found.sources.includes('StoryGraph') || found.sources.length > 1).map(found => found.name));
+      const solid = [...parsed.about, ...parsed.with].every(name => tagged.has(name) || (name === 'Pandemic' && tagged.has('Pandemic/Epidemic')));
+      return { entry, solid, fit: fitOf(tags, parsed, { moods, pages: book.pages || 0 }) };
+    });
+    let kept = checked.filter(({ fit }) => fit.fits);
+    const loosened = kept.length < 5;
+    // Too few with everything: the ones with most of it, nothing asked to be left out.
+    if (loosened) kept = checked.filter(({ fit }) => fit.score > 0).sort((a, b) => b.fit.score - a.fit.score).slice(0, 40);
+    const byId = new Map(kept.map(({ entry, fit, solid }) => [entry.book.id, { entry, fit, solid }]));
+    const ranked = rankBooks(kept.map(({ entry }) => ({ ...entry.book, moods: [...new Set([...(entry.book.moods || []), ...entry.extra.moods])] })), profile(), { sort, have: have() })
+      .sort((a, b) => (byId.get(b.id).fit.score - byId.get(a.id).fit.score) * (loosened ? 1 : 0) || byId.get(b.id).solid - byId.get(a.id).solid)
+      .map(book => {
+        const { entry, fit, solid } = byId.get(book.id);
+        return { ...lean(book), sources: entry.sources, storygraphId: entry.storygraphId || '', pace: entry.pace || book.pace || '', missing: fit.missing, byDescription: !solid };
+      });
+    const counts = {};
+    for (const book of ranked) for (const source of book.sources) counts[source] = (counts[source] || 0) + 1;
+    return { parsed, books: ranked, found: ranked.length, loosened, sources: counts };
+  }
+  const lean = ({ description, ...book }) => book;
 
   /** Books like one on your shelf: Hardcover's readers-also-liked, closest first. */
   async function like(itemId, { sort = 'for-you' } = {}) {
@@ -429,7 +528,7 @@ export function createMoreSources({ store, keyFor, reading = null, onFinished = 
   }
 
   const status = () => ({ ...state, sync: { ...syncState }, hardcover: Boolean(keyFor('hardcover')), ddd: Boolean(keyFor('doesTheDogDie')) });
-  return { fill, sync, discover, like, subjects, match, status };
+  return { fill, sync, ask, discover, like, subjects, match, status };
 }
 
 const list = value => String(value || '').split(',').map(entry => entry.trim()).filter(Boolean);
@@ -464,6 +563,9 @@ export function createMoreSourcesRouter({ sources }) {
       };
       return res.json({ ...(await sources.discover(options, { page, sort: sortOf(req) })), page });
     } catch (error) { return fail(res, error); }
+  });
+  router.get('/hardcover/ask', async (req, res) => {
+    try { return res.json(await sources.ask(String(req.query.q || '').slice(0, 300), { sort: sortOf(req) })); } catch (error) { return fail(res, error); }
   });
   router.get('/hardcover/like/:itemId', async (req, res) => {
     try { return res.json(await sources.like(req.params.itemId, { sort: sortOf(req) })); } catch (error) { return fail(res, error); }

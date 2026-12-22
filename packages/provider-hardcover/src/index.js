@@ -33,6 +33,7 @@ export function toBook(document = {}) {
     genres: tidy(document.genres),
     tags: tidy(document.tags),
     isbns: document.isbns || [],
+    description: String(document.description || '').slice(0, 2000),
     coverUrl: document.image?.url || '',
     series: document.featured_series?.series?.name || document.series_names?.[0] || '',
     seriesIndex: document.featured_series_position ?? document.featured_series?.position ?? null,
@@ -143,8 +144,10 @@ export function createHardcoverProvider({ token, fetchImpl = fetch, timeoutMs = 
 
   // Free text is matched against what a book is about, not only its title.
   const ABOUT = { fields: 'title,genres,tags,description', weights: '2,4,4,1', typos: '1,1,1,1' };
-  async function search({ query = '*', filter = '', page = 1, perPage = 20, sort = '', about = false } = {}) {
-    const text = about ? ABOUT : {};
+  // Words looked for in what a book says it is about, not in its title.
+  const DESCRIBED = { fields: 'description', weights: '1', typos: '0' };
+  async function search({ query = '*', filter = '', page = 1, perPage = 20, sort = '', about = false, described = false } = {}) {
+    const text = described ? DESCRIBED : about ? ABOUT : {};
     const data = await gql(
       'query($q: String!, $f: String, $p: Int, $n: Int, $s: String, $fields: String, $weights: String, $typos: String) { search(query: $q, query_type: "Book", page: $p, per_page: $n, filter_by: $f, sort: $s, fields: $fields, weights: $weights, typos: $typos) { results error } }',
       { q: query, f: filter || null, p: page, n: perPage, s: sort || null, fields: text.fields || null, weights: text.weights || null, typos: text.typos || null },
@@ -172,6 +175,8 @@ export function createHardcoverProvider({ token, fetchImpl = fetch, timeoutMs = 
     /** Books by mood, subject, length and topics, and free text about them; most read first. */
     discover(options = {}, { page = 1, perPage = 25 } = {}) {
       const about = String(options.about || '').trim();
+      const described = String(options.described || '').trim();
+      if (described) return search({ query: described, described: true, filter: filterFor(options), page, perPage });
       return search({ query: about || '*', about: Boolean(about), filter: filterFor(options), page, perPage, sort: about ? '' : 'users_count:desc' });
     },
     /** Hardcover's own "readers also liked" for a book, best first. */
