@@ -1,4 +1,4 @@
-import { parseBookHtml, parseChallenge, parseSearchHtml, parseSimilarHtml, parseStats, stripTags } from './parse.js';
+import { parseBookHtml, parseChallenge, parseSearchHtml, parseSimilarHtml, parseStats, parseWarnings, stripTags } from './parse.js';
 
 export const BASE = 'https://app.thestorygraph.com';
 // Cloudflare ties cf_clearance to the browser that earned it, so the browser's
@@ -178,6 +178,11 @@ export function createStoryGraphProvider(options = {}) {
       if (textName && text) fields[textName] = text;
       await post(form[1].replace(/&amp;/g, '&'), { from: `/reviews/new?book_id=${id}`, body: fields });
       return { id, rating };
+    },
+    /** What readers noted is in a book: { graphic, moderate, minor }, each [{ name, count }]. */
+    async contentNotes(id) {
+      if (!ID.test(String(id))) throw new Error('Invalid StoryGraph id');
+      return parseWarnings(await get(`/books/${id}/content_warnings`));
     },
     async setFavorite(id, on = true) {
       if (!ID.test(String(id))) throw new Error('Invalid StoryGraph id');

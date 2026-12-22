@@ -92,6 +92,8 @@ importers:
         specifier: workspace:*
         version: link:../plugin-core
 
+  packages/provider-doesthedogdie: {}
+
   packages/provider-google-books:
     dependencies:
       '@kindred/metadata-core':
@@ -100,6 +102,8 @@ importers:
       '@kindred/plugin-core':
         specifier: workspace:*
         version: link:../plugin-core
+
+  packages/provider-hardcover: {}
 
   packages/provider-isbndb:
     dependencies:
@@ -176,6 +180,12 @@ importers:
       '@kindred/provider-annas-archive':
         specifier: workspace:*
         version: link:../packages/provider-annas-archive
+      '@kindred/provider-doesthedogdie':
+        specifier: workspace:*
+        version: link:../packages/provider-doesthedogdie
+      '@kindred/provider-hardcover':
+        specifier: workspace:*
+        version: link:../packages/provider-hardcover
       '@kindred/provider-publications':
         specifier: workspace:*
         version: link:../packages/provider-publications

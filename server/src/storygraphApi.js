@@ -1,5 +1,5 @@
 import express from 'express';
-import { MOODS } from '@kindred/provider-storygraph';
+import { MOODS, bestResult } from '@kindred/provider-storygraph';
 import { readStoryGraphPrefs, storyGraphPeek, storyGraphProvider, storyGraphSimilar, writeStoryGraphPrefs } from './storygraph.js';
 
 const list = value => String(value || '').split(',').map(entry => entry.trim().toLowerCase()).filter(Boolean);
@@ -101,6 +101,7 @@ export function createStoryGraphRouter({ shelf, store, cache = null }) {
 
   const run = fn => async (req, res) => { try { return res.json(await fn(req)); } catch (error) { return fail(res, error, error.message === 'Book not found' ? 404 : 502); } };
 
+  router.get('/notes', run(async req => ({ notes: await shelf.notesFor(String(req.query.ids || '').split(',').filter(Boolean)) })));
   router.get('/stalled', (_req, res) => res.json({ books: flat(shelf.stalled()) }));
   router.post('/hold/:itemId', run(req => shelf.hold(req.params.itemId, String(req.body?.status || ''))));
   router.get('/challenge', run(async () => ({ challenge: await shelf.challenge() })));
@@ -111,6 +112,20 @@ export function createStoryGraphRouter({ shelf, store, cache = null }) {
   router.get('/popular', run(async () => ({ books: await shelf.popular({ cache }) })));
 
   router.get('/peek', async (req, res) => res.json({ book: await storyGraphPeek(req.query.q) }));
+
+  // A book found elsewhere (Hardcover): find it on StoryGraph, then add it.
+  router.post('/want-book', async (req, res) => {
+    const sg = storyGraphProvider();
+    if (!sg) return res.status(409).json({ error: 'Sign in to StoryGraph in Settings first.' });
+    const title = String(req.body?.title || '').trim().slice(0, 300);
+    const author = String(req.body?.author || '').trim().slice(0, 200);
+    if (!title) return res.status(400).json({ error: 'Which book is not clear' });
+    try {
+      const best = bestResult(await sg.search(`${title.split(':')[0]} ${author}`.trim()), title);
+      if (!best) return res.status(404).json({ error: 'StoryGraph does not seem to have this book.' });
+      return res.json({ id: best.id, ...(await sg.setStatus(best.id, 'to-read')) });
+    } catch (error) { return res.status(502).json({ error: error.message }); }
+  });
 
   // Adds a book to your StoryGraph To-Read pile, from the Store.
   router.post('/want/:id', async (req, res) => {

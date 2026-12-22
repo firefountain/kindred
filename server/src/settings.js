@@ -15,6 +15,9 @@ const SOURCES = [
   { id: 'isbnDb', name: 'ISBNdb', about: 'Publishers and ISBNs. Needs a paid key.', on: true, key: 'ISBNDB_API_KEY', keyUrl: 'https://isbndb.com' },
   { id: 'libraryOfCongress', name: 'Library of Congress', about: 'American library records. Often refuses requests.', on: false },
   { id: 'crossref', name: 'Crossref', about: 'Academic books and papers.', on: false },
+  // Not used for book details: these add moods, topics and what's in a book.
+  { id: 'hardcover', name: 'Hardcover', about: 'Moods, genres, tags and content warnings, and searching by them. Needs your free API key.', on: true, key: 'HARDCOVER_API_KEY', keyUrl: 'https://hardcover.app/account/api', extra: true },
+  { id: 'doesTheDogDie', name: 'DoesTheDogDie', about: 'What readers say happens in a book: does the dog die, and hundreds more. Needs your free API key.', on: true, key: 'DDD_API_KEY', keyUrl: 'https://www.doesthedogdie.com/profile', extra: true },
 ];
 const byId = new Map(SOURCES.map(source => [source.id, source]));
 const DAY = 24 * 60 * 60_000;
@@ -88,7 +91,7 @@ export function createSettings(dataDir, { env = process.env, createService = cre
       openLibrary: { application: env.OPEN_LIBRARY_APPLICATION || 'Kindred', contact: env.OPEN_LIBRARY_CONTACT || '', timeoutMs },
       googleBooks: keyed('googleBooks'),
       isbnDb: keyed('isbnDb'),
-      off: sources().filter(source => !source.enabled).map(source => source.id),
+      off: sources().filter(source => !source.enabled && !byId.get(source.id).extra).map(source => source.id),
     });
     return service;
   }
@@ -118,7 +121,16 @@ export function createSettings(dataDir, { env = process.env, createService = cre
     for (const listener of listeners) listener();
   }
 
-  return { file, caches, cacheBytes, clearCaches, hidden, hide, booksDir: () => read().booksDir, sources, update, metadata, check };
+  // The key for a source that is switched on, or ''. Hardcover's page shows the
+  // token with "Bearer " in front; either way works here.
+  function keyFor(id) {
+    const source = byId.get(id);
+    const saved = read();
+    if (!source || !(saved.sources[id] ?? source.on)) return '';
+    return keyOf(source, saved).replace(/^Bearer\s+/i, '');
+  }
+
+  return { keyFor, file, caches, cacheBytes, clearCaches, hidden, hide, booksDir: () => read().booksDir, sources, update, metadata, check };
 }
 
 // The Mac's own folder window. Resolves to '' when the person cancels.
@@ -140,7 +152,7 @@ function problemWith(body) {
   for (const [id, on] of Object.entries(body.sources || {})) if (!byId.has(id) || typeof on !== 'boolean') return `Unknown source setting: ${id}`;
   for (const [id, key] of Object.entries(body.keys || {})) {
     if (!byId.get(id)?.key) return `${id} does not take a key`;
-    if (typeof key !== 'string' || !/^[\x21-\x7e]{0,200}$/.test(key)) return 'That key has spaces or characters a key cannot have';
+    if (typeof key !== 'string' || !/^[\x21-\x7e]{0,4000}$/.test(key.replace(/^Bearer\s+/i, ''))) return 'That key has spaces or characters a key cannot have';
   }
   return '';
 }

@@ -23,7 +23,9 @@
     "@kindred/provider-publications": "workspace:*",
     "@kindred/source-telegram": "workspace:*",
     "@kindred/provider-usenet": "workspace:*",
-    "@kindred/provider-storygraph": "workspace:*"
+    "@kindred/provider-storygraph": "workspace:*",
+    "@kindred/provider-hardcover": "workspace:*",
+    "@kindred/provider-doesthedogdie": "workspace:*"
   },
   "version": "0.17.0"
 }

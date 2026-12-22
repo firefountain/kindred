@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createMoreSources } from '../src/moreSources.js';
+
+function fixture({ keys = { hardcover: 'k', doesTheDogDie: 'd' }, hcBusy = false } = {}) {
+  const libraries = {
+    lib_local: { id: 'lib_local', items: [{ id: 'a', title: 'The Rising', authors: ['Brian Keene'] }, { id: 'b', title: 'Nothing Here', authors: ['X'] }] },
+    kindle: { id: 'kindle', items: [{ id: 'c', title: 'The Rising', authors: ['Keene, Brian'] }] },
+  };
+  const updates = [];
+  const store = {
+    read: () => ({ libraries }),
+    updateItem: (libraryId, itemId, patch) => {
+      updates.push([libraryId, itemId, patch]);
+      Object.assign(libraries[libraryId].items.find(item => item.id === itemId), patch);
+    },
+  };
+  const calls = { hc: 0, ddd: 0 };
+  const sources = createMoreSources({
+    store, keyFor: id => keys[id] || '', pause: async () => {}, now: () => 1000,
+    makeHardcover: () => ({
+      find: async ({ title }) => { calls.hc += 1; if (hcBusy) throw Object.assign(new Error('slow'), { code: 'busy' }); return title === 'The Rising' ? { id: '1', url: 'u' } : null; },
+      tags: async () => ({ moods: { dark: 3 }, warnings: [{ name: 'Gore', count: 2 }], genres: [], tags: [] }),
+    }),
+    makeDdd: () => ({
+      find: async ({ title }) => { calls.ddd += 1; return title === 'The Rising' ? { id: '9', url: 'd' } : null; },
+      answers: async () => ({ yes: [{ name: 'A dog dies', yes: 2, no: 0 }], no: [] }),
+    }),
+  });
+  return { sources, updates, libraries, calls };
+}
+
+test('fills both sources once per book and copies to every copy', async () => {
+  const { sources, libraries, calls } = fixture();
+  const state = await sources.fill();
+  assert.equal(calls.hc, 2); // The Rising (both copies) and Nothing Here
+  assert.equal(calls.ddd, 2);
+  assert.equal(state.foundHardcover, 1);
+  assert.equal(state.foundDdd, 1);
+  const kindleCopy = libraries.kindle.items[0];
+  assert.deepEqual(kindleCopy.hardcover.warnings, [{ name: 'Gore', count: 2 }]);
+  assert.deepEqual(kindleCopy.ddd.yes.map(entry => entry.name), ['A dog dies']);
+  assert.equal(libraries.lib_local.items[1].hardcover, null);
+  // Nothing is due straight after.
+  await sources.fill();
+  assert.equal(calls.hc, 2);
+});
+
+test('a source that asks to slow down rests while the other goes on', async () => {
+  const { sources, calls, libraries } = fixture({ hcBusy: true });
+  const state = await sources.fill();
+  assert.equal(calls.hc, 1);
+  assert.equal(calls.ddd, 2);
+  assert.match(state.error, /Hardcover asked Kindred to slow down/);
+  assert.equal(libraries.lib_local.items[0].hardcoverCheckedAt, undefined);
+});
+
+test('does nothing without keys', async () => {
+  const { sources, calls } = fixture({ keys: {} });
+  await sources.fill();
+  assert.deepEqual(calls, { hc: 0, ddd: 0 });
+});
+
+import { profileFrom, rankBooks, subjectsOf } from '../src/moreSources.js';
+
+test('subjects leave out vague ones and broad ones count less', () => {
+  assert.deepEqual(subjectsOf({ genres: [{ name: 'Fiction' }, { name: 'Post-Apocalyptic' }], tags: ['Zombies'] }), ['post apocalyptic', 'zombies']);
+  const profile = profileFrom([
+    { id: 'a', hardcover: { genres: [{ name: 'Science Fiction' }, { name: 'Zombies' }], moods: { dark: 9 } } },
+    { id: 'b', hardcover: { genres: [{ name: 'Science Fiction' }, { name: 'Horror' }], moods: { dark: 4, tense: 6 } } },
+  ], { active: new Set(['a']) });
+  assert.ok(profile.subjects.get('zombies') > profile.subjects.get('science fiction'));
+  assert.deepEqual([...profile.moods.keys()].slice(0, 2), ['dark', 'tense']);
+});
+
+test('ranks by fit, drops bundles, marks owned, says why', () => {
+  const profile = { subjects: new Map([['zombies', 2], ['horror', 1]]), moods: new Map([['dark', 2]]) };
+  const book = (id, extra) => ({ id, title: id, authors: [`${id} Author`], genres: [], tags: [], moods: [], warnings: [], readers: 100, rating: 3.8, ratingsCount: 20, ...extra });
+  const ranked = rankBooks([
+    book('Popular Thing', { readers: 50000, genres: ['Romance'] }),
+    book('Zombie Book', { genres: ['Zombies', 'Horror'], moods: ['dark'] }),
+    book('Zombies: The Complete Series Boxset', { genres: ['Zombies'] }),
+    book('Mine', { genres: ['Horror'] }),
+  ], profile, { have: new Set(['mine|author']) });
+  assert.deepEqual(ranked.map(entry => entry.title), ['Zombie Book', 'Mine', 'Popular Thing']);
+  assert.equal(ranked[0].why, 'dark · Zombies, Horror · 100 readers, 3.8 stars');
+  assert.equal(ranked.find(entry => entry.title === 'Mine').owned, true);
+  assert.equal(rankBooks(ranked, profile, { sort: 'popular' })[0].title, 'Popular Thing');
+});
+
+function syncFixture({ items, remote = [], records = {} }) {
+  const libraries = { lib_local: { id: 'lib_local', kind: 'local', items } };
+  const store = {
+    read: () => ({ libraries }),
+    updateItem: (libraryId, itemId, patch) => Object.assign(libraries[libraryId].items.find(item => item.id === itemId), patch),
+  };
+  const sent = [];
+  const pulled = [];
+  const reading = {
+    view: () => ({ books: Object.entries(records).map(([id, record]) => ({ itemIds: [id], ...record })) }),
+    setPercent: (item, _library, percent, by) => pulled.push([item.id, percent, by]),
+  };
+  const hc = {
+    library: async () => remote,
+    setStatus: async (bookId, status, userBook) => { sent.push(['status', bookId, status, userBook]); return userBook || 77; },
+    readOf: async () => 5,
+    setProgress: async (userBook, percent, options) => { sent.push(['progress', userBook, percent, Boolean(options.finished)]); return options.readId || 6; },
+    setRating: async (userBook, rating) => sent.push(['rating', userBook, rating]),
+  };
+  const sources = createMoreSources({ store, reading, keyFor: id => (id === 'hardcover' ? 'k' : ''), pause: async () => {}, now: () => 1000, makeHardcover: () => hc });
+  return { sources, sent, pulled, libraries };
+}
+
+test('sync sends reading status, progress and stars to Hardcover', async () => {
+  const { sources, sent, libraries } = syncFixture({
+    items: [
+      { id: 'a', title: 'The Rising', hardcover: { id: '1' } },
+      { id: 'b', title: 'Midwife', hardcover: { id: '2' }, storygraphStatus: 'read', storygraphRating: 4.5 },
+      { id: 'c', title: 'Untouched', hardcover: { id: '3' } },
+    ],
+    records: { a: { status: 'reading', percent: 0.2 }, b: { status: 'finished', percent: 1 } },
+  });
+  const state = await sources.sync();
+  assert.deepEqual(sent, [
+    ['status', '1', 'currently-reading', null], ['progress', 77, 0.2, false],
+    ['status', '2', 'read', null], ['progress', 77, 1, true], ['rating', 77, 4.5],
+  ]);
+  assert.equal(state.pushed, 4);
+  assert.equal(libraries.lib_local.items[0].hardcoverSynced.status, 'currently-reading');
+  assert.equal(libraries.lib_local.items[2].hardcoverStatus, null);
+  // Taken off Hardcover there since: left off, not added back.
+  sent.length = 0;
+  await sources.sync();
+  assert.deepEqual(sent, []);
+});
+
+test('sync takes finishes, pauses and progress from Hardcover', async () => {
+  const { sources, sent, pulled, libraries } = syncFixture({
+    items: [
+      { id: 'a', title: 'Done there', hardcover: { id: '1' }, hardcoverSynced: { status: 'currently-reading' } },
+      { id: 'b', title: 'Paused there', hardcover: { id: '2' }, hardcoverSynced: { status: 'currently-reading' } },
+      { id: 'c', title: 'Further there', hardcover: { id: '3' }, hardcoverSynced: { status: 'currently-reading' } },
+    ],
+    remote: [
+      { id: 11, bookId: '1', status: 'read', percent: 1 },
+      { id: 12, bookId: '2', status: 'paused', percent: 0.3 },
+      { id: 13, bookId: '3', status: 'currently-reading', percent: 0.6, readId: 9 },
+    ],
+    records: { a: { status: 'reading', percent: 0.5 }, b: { status: 'reading', percent: 0.3, lastReadAt: 1 }, c: { status: 'reading', percent: 0.4 } },
+  });
+  const state = await sources.sync();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(pulled, [['a', 1, 'hardcover'], ['c', 0.6, 'hardcover']]);
+  assert.equal(libraries.lib_local.items[1].storygraphHold.status, 'paused');
+  assert.equal(state.pulled, 3);
+});
