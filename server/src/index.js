@@ -143,13 +143,13 @@ export function createApp(options = {}) {
   });
   // Hardcover and DoesTheDogDie run after StoryGraph, and soon after a key is saved.
   const moreSources = options.moreSources || createMoreSources({
-    store, keyFor: id => settings.keyFor(id), log: message => console.warn(message), taste: () => storygraph.taste(),
+    store, reading, onFinished: () => { setTimeout(sendNextUpNext, 0); }, keyFor: id => settings.keyFor(id), log: message => console.warn(message), taste: () => storygraph.taste(),
     cache: createDiskCache(path.join(DATA_DIR, 'cache', 'more-sources'), { maxBytes: 10 * 1024 * 1024 }),
   });
   let moreTimer = null;
   settings.metadata.onChange(() => {
     clearTimeout(moreTimer);
-    moreTimer = setTimeout(() => moreSources.fill().catch(error => console.warn(`Hardcover/DoesTheDogDie: ${error.message}`)), 3000);
+    moreTimer = setTimeout(() => moreSources.fill().then(() => moreSources.sync()).catch(error => console.warn(`Hardcover/DoesTheDogDie: ${error.message}`)), 3000);
     moreTimer.unref?.();
   });
   let storyGraphTimer = null;
@@ -159,7 +159,7 @@ export function createApp(options = {}) {
     clearTimeout(storyGraphTimer);
     storyGraphTimer = setTimeout(() => {
       storygraph.fill().then(() => storygraph.sync()).then(() => storygraph.fromYourAuthors()).catch(error => console.warn(`StoryGraph: ${error.message}`))
-        .then(() => moreSources.fill()).catch(error => console.warn(`Hardcover/DoesTheDogDie: ${error.message}`))
+        .then(() => moreSources.fill()).then(() => moreSources.sync()).catch(error => console.warn(`Hardcover/DoesTheDogDie: ${error.message}`))
         .finally(() => { storyGraphTimer = setTimeout(() => storyGraphSoon(0), 30 * 60_000); storyGraphTimer.unref?.(); });
     }, delay);
     storyGraphTimer.unref?.();

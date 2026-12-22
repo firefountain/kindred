@@ -588,10 +588,11 @@ onBeforeUnmount(stopPolling);
               <h2><a class="k-book-title" :href="book.url" target="_blank" rel="noopener">{{ book.title }}</a></h2>
               <p>{{ authorsLine(book) }}</p>
               <p class="sg-chips"><span v-for="mood in book.moods.slice(0, 4)" :key="mood">{{ mood }}</span><span v-if="book.pace" class="pace">{{ book.pace }}-paced</span><span v-for="tag in book.tags.filter(tag => !/^(non-?)?fiction$/i.test(tag)).slice(0, 3)" :key="tag" class="tag">{{ tag }}</span></p>
-              <p class="k-data k-muted">{{ [book.year, book.pages && `${book.pages} pages`].filter(Boolean).join(' · ') }}</p>
+              <p class="k-data k-muted"><span class="source" :title="book.fromHardcover ? 'Found on Hardcover' : 'Found on StoryGraph'">{{ book.fromHardcover ? 'Hardcover' : 'StoryGraph' }}</span>{{ [book.year, book.pages && `${book.pages} pages`].filter(Boolean).join(' · ') }}</p>
               <p v-if="showHidden && !fitsTopics(book)" class="k-alarm small">{{ whyHidden(book) }}</p>
               <p v-if="book.why" class="k-muted small why">{{ book.why }}</p>
               <p v-if="notes[book.id]?.lot.length || notes[book.id]?.some.length" class="notes">
+                <span class="k-muted">In it, from {{ notes[book.id].from || 'StoryGraph' }}</span>
                 <span v-for="topic in openNotes[book.id] ? notes[book.id].lot : notes[book.id].lot.slice(0, 8)" :key="`l${topic}`" class="lot">{{ topic }}</span>
                 <span v-for="topic in openNotes[book.id] ? notes[book.id].some : notes[book.id].some.slice(0, 5)" :key="`s${topic}`">{{ topic }}</span>
                 <button v-if="!openNotes[book.id] && notes[book.id].lot.length + notes[book.id].some.length > 13" type="button" class="more-notes" @click="openNotes = { ...openNotes, [book.id]: true }">+{{ notes[book.id].lot.length + notes[book.id].some.length - Math.min(8, notes[book.id].lot.length) - Math.min(5, notes[book.id].some.length) }} more</button>
@@ -703,6 +704,7 @@ onBeforeUnmount(stopPolling);
 .about { width: 320px; }
 .subjects .add-subject { display: inline-flex; }
 .why { margin-top: 2px; }
+.source { display: inline-block; margin-right: 8px; padding: 0 6px; border: 1px solid var(--k-line); border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .topics .find-topic, .subjects .find-topic { width: 150px; padding: 4px 8px; font-size: 13px; }
 .topics .sep { color: var(--k-mid); }
 .clear { padding: 4px 6px; border: 0; background: none; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }

@@ -105,6 +105,10 @@ export function pickHit(books, { title, authors = [], isbn = '' }) {
 
 // Hardcover allows 60 requests a minute per key; Kindred keeps to 50 and waits
 // its turn. Shared by every provider made in this process.
+// Hardcover's reading lists, by id.
+export const STATUS_ID = { 'to-read': 1, 'currently-reading': 2, read: 3, paused: 4, 'did-not-finish': 5 };
+export const STATUS_SLUG = Object.fromEntries(Object.entries(STATUS_ID).map(([slug, id]) => [id, slug]));
+
 const sent = [];
 
 export function createHardcoverProvider({ token, fetchImpl = fetch, timeoutMs = 15000 } = {}) {
@@ -193,6 +197,57 @@ export function createHardcoverProvider({ token, fetchImpl = fetch, timeoutMs = 
       }
       // Leave out shelf names ("did-not-finish"), list markers and non-Latin duplicates.
       return names.filter(({ name }) => name && /^[\p{Script=Latin}0-9 &'’,.\-()/]+$/u.test(name) && !/[;"]|^\d|-to-|did-not|to-read|currently|owned/i.test(name));
+    },
+    /** Your Hardcover library: one entry per book, with the latest read's progress. */
+    async library() {
+      const data = await gql(`{ me { user_books(limit: 1000) { id book_id status_id rating edition { pages } book { pages }
+        user_book_reads(order_by: { id: desc }, limit: 1) { id progress progress_pages finished_at } } } }`);
+      return (data.me?.[0]?.user_books || []).map(entry => {
+        const read = entry.user_book_reads?.[0] || null;
+        const pages = entry.edition?.pages || entry.book?.pages || null;
+        const percent = read?.progress != null ? read.progress / 100 : read?.progress_pages && pages ? read.progress_pages / pages : null;
+        return {
+          id: entry.id, bookId: String(entry.book_id), status: STATUS_SLUG[entry.status_id] || null,
+          rating: entry.rating != null ? Number(entry.rating) : null, pages, percent: percent == null ? null : Math.min(1, percent),
+          readId: read?.id || null, finished: Boolean(read?.finished_at),
+        };
+      });
+    },
+    /** Puts a book on a list; returns the user-book id. */
+    async setStatus(bookId, status, userBookId = null) {
+      const status_id = STATUS_ID[status];
+      if (!status_id) throw new Error(`Hardcover has no list for ${status}`);
+      if (userBookId) {
+        const data = await gql('mutation($id: Int!, $o: UserBookUpdateInput!) { update_user_book(id: $id, object: $o) { id error } }', { id: userBookId, o: { status_id } });
+        if (data.update_user_book?.error) throw new Error(`Hardcover: ${data.update_user_book.error}`);
+        return userBookId;
+      }
+      const data = await gql('mutation($o: UserBookCreateInput!) { insert_user_book(object: $o) { id error } }', { o: { book_id: Number(bookId), status_id } });
+      if (data.insert_user_book?.error) throw new Error(`Hardcover: ${data.insert_user_book.error}`);
+      return data.insert_user_book.id;
+    },
+    /** How far along you are (0 to 1), on the latest read, or a new one. */
+    async setProgress(userBookId, percent, { readId = null, pages = null, finished = false } = {}) {
+      const today = new Date().toISOString().slice(0, 10);
+      const read = pages ? { progress_pages: Math.round(pages * percent) } : { progress: Math.round(percent * 1000) / 10 };
+      if (finished) read.finished_at = today;
+      if (readId) {
+        const data = await gql('mutation($id: Int!, $r: DatesReadInput!) { update_user_book_read(id: $id, object: $r) { id error } }', { id: readId, r: read });
+        if (data.update_user_book_read?.error) throw new Error(`Hardcover: ${data.update_user_book_read.error}`);
+        return readId;
+      }
+      const data = await gql('mutation($id: Int!, $r: DatesReadInput!) { insert_user_book_read(user_book_id: $id, user_book_read: $r) { id error } }', { id: userBookId, r: { ...read, started_at: today } });
+      if (data.insert_user_book_read?.error) throw new Error(`Hardcover: ${data.insert_user_book_read.error}`);
+      return data.insert_user_book_read.id;
+    },
+    /** The latest read of a user-book; Hardcover starts one by itself for a book you are reading. */
+    async readOf(userBookId) {
+      const data = await gql('query($id: Int!) { user_books_by_pk(id: $id) { user_book_reads(order_by: { id: desc }, limit: 1) { id } } }', { id: userBookId });
+      return data.user_books_by_pk?.user_book_reads?.[0]?.id || null;
+    },
+    async setRating(userBookId, rating) {
+      const data = await gql('mutation($id: Int!, $o: UserBookUpdateInput!) { update_user_book(id: $id, object: $o) { id error } }', { id: userBookId, o: { rating } });
+      if (data.update_user_book?.error) throw new Error(`Hardcover: ${data.update_user_book.error}`);
     },
     /** Hardcover's copy of each book asked for, or null: one request for up to 30. */
     async match(wanted = []) {

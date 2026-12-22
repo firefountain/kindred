@@ -87,3 +87,70 @@ test('ranks by fit, drops bundles, marks owned, says why', () => {
   assert.equal(ranked.find(entry => entry.title === 'Mine').owned, true);
   assert.equal(rankBooks(ranked, profile, { sort: 'popular' })[0].title, 'Popular Thing');
 });
+
+function syncFixture({ items, remote = [], records = {} }) {
+  const libraries = { lib_local: { id: 'lib_local', kind: 'local', items } };
+  const store = {
+    read: () => ({ libraries }),
+    updateItem: (libraryId, itemId, patch) => Object.assign(libraries[libraryId].items.find(item => item.id === itemId), patch),
+  };
+  const sent = [];
+  const pulled = [];
+  const reading = {
+    view: () => ({ books: Object.entries(records).map(([id, record]) => ({ itemIds: [id], ...record })) }),
+    setPercent: (item, _library, percent, by) => pulled.push([item.id, percent, by]),
+  };
+  const hc = {
+    library: async () => remote,
+    setStatus: async (bookId, status, userBook) => { sent.push(['status', bookId, status, userBook]); return userBook || 77; },
+    readOf: async () => 5,
+    setProgress: async (userBook, percent, options) => { sent.push(['progress', userBook, percent, Boolean(options.finished)]); return options.readId || 6; },
+    setRating: async (userBook, rating) => sent.push(['rating', userBook, rating]),
+  };
+  const sources = createMoreSources({ store, reading, keyFor: id => (id === 'hardcover' ? 'k' : ''), pause: async () => {}, now: () => 1000, makeHardcover: () => hc });
+  return { sources, sent, pulled, libraries };
+}
+
+test('sync sends reading status, progress and stars to Hardcover', async () => {
+  const { sources, sent, libraries } = syncFixture({
+    items: [
+      { id: 'a', title: 'The Rising', hardcover: { id: '1' } },
+      { id: 'b', title: 'Midwife', hardcover: { id: '2' }, storygraphStatus: 'read', storygraphRating: 4.5 },
+      { id: 'c', title: 'Untouched', hardcover: { id: '3' } },
+    ],
+    records: { a: { status: 'reading', percent: 0.2 }, b: { status: 'finished', percent: 1 } },
+  });
+  const state = await sources.sync();
+  assert.deepEqual(sent, [
+    ['status', '1', 'currently-reading', null], ['progress', 77, 0.2, false],
+    ['status', '2', 'read', null], ['progress', 77, 1, true], ['rating', 77, 4.5],
+  ]);
+  assert.equal(state.pushed, 4);
+  assert.equal(libraries.lib_local.items[0].hardcoverSynced.status, 'currently-reading');
+  assert.equal(libraries.lib_local.items[2].hardcoverStatus, null);
+  // Taken off Hardcover there since: left off, not added back.
+  sent.length = 0;
+  await sources.sync();
+  assert.deepEqual(sent, []);
+});
+
+test('sync takes finishes, pauses and progress from Hardcover', async () => {
+  const { sources, sent, pulled, libraries } = syncFixture({
+    items: [
+      { id: 'a', title: 'Done there', hardcover: { id: '1' }, hardcoverSynced: { status: 'currently-reading' } },
+      { id: 'b', title: 'Paused there', hardcover: { id: '2' }, hardcoverSynced: { status: 'currently-reading' } },
+      { id: 'c', title: 'Further there', hardcover: { id: '3' }, hardcoverSynced: { status: 'currently-reading' } },
+    ],
+    remote: [
+      { id: 11, bookId: '1', status: 'read', percent: 1 },
+      { id: 12, bookId: '2', status: 'paused', percent: 0.3 },
+      { id: 13, bookId: '3', status: 'currently-reading', percent: 0.6, readId: 9 },
+    ],
+    records: { a: { status: 'reading', percent: 0.5 }, b: { status: 'reading', percent: 0.3, lastReadAt: 1 }, c: { status: 'reading', percent: 0.4 } },
+  });
+  const state = await sources.sync();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(pulled, [['a', 1, 'hardcover'], ['c', 0.6, 'hardcover']]);
+  assert.equal(libraries.lib_local.items[1].storygraphHold.status, 'paused');
+  assert.equal(state.pulled, 3);
+});

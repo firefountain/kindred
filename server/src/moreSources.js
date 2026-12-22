@@ -87,8 +87,23 @@ export function rankBooks(books, profile, { sort = 'for-you', like = null, have 
   return scored.sort((a, b) => b.score - a.score);
 }
 
-export function createMoreSources({ store, keyFor, taste = null, now = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), gapMs = 1200, dddGapMs = 4000, log = () => {}, cache = null, makeHardcover = token => createHardcoverProvider({ token }), makeDdd = apiKey => createDoesTheDogDieProvider({ apiKey }) }) {
+const RANK = { 'to-read': 1, 'did-not-finish': 2, paused: 2, 'currently-reading': 3, read: 4 };
+/**
+ * Where Kindred has a book: your reading on the Kindle first, then a pause or
+ * give-up you set, then what StoryGraph says (to-read, read).
+ */
+export function kindredStatus(item, record) {
+  let status = record?.status === 'finished' ? 'read' : record?.status === 'reading' ? 'currently-reading' : null;
+  const held = item.storygraphHold;
+  if (held && status === 'currently-reading' && (record?.lastReadAt || 0) <= held.at) status = held.status;
+  if (item.storygraphStatus === 'read') return 'read';
+  if (!status && held) return held.status;
+  return status || item.storygraphStatus || (item.upNext ? 'to-read' : null);
+}
+
+export function createMoreSources({ store, keyFor, reading = null, onFinished = () => {}, taste = null, now = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), gapMs = 1200, dddGapMs = 4000, log = () => {}, cache = null, makeHardcover = token => createHardcoverProvider({ token }), makeDdd = apiKey => createDoesTheDogDieProvider({ apiKey }) }) {
   const state = { running: false, done: 0, total: 0, foundHardcover: 0, foundDdd: 0, at: null, error: '' };
+  const syncState = { running: false, at: null, pushed: 0, pulled: 0, error: '' };
   let queue = Promise.resolve();
   const serial = task => (queue = queue.then(task, task));
   const hardcover = () => { const key = keyFor('hardcover'); return key ? makeHardcover(key) : null; };
@@ -299,8 +314,100 @@ export function createMoreSources({ store, keyFor, taste = null, now = Date.now,
     return out.map(entry => entry.value);
   }
 
-  const status = () => ({ ...state, hardcover: Boolean(keyFor('hardcover')), ddd: Boolean(keyFor('doesTheDogDie')) });
-  return { fill, discover, like, subjects, match, status };
+  /**
+   * Status, progress and stars with Hardcover, both ways, like StoryGraph:
+   * the side that changed since the last sync wins; when both did, the further
+   * along one does. A "read" on Hardcover is never moved back.
+   */
+  function sync() {
+    return serial(async () => {
+      const hc = hardcover();
+      if (!hc || !reading) return { ...syncState };
+      Object.assign(syncState, { running: true, pushed: 0, pulled: 0, error: '' });
+      try {
+        const mine = new Map((await hc.library()).map(entry => [entry.bookId, entry]));
+        await pause(gapMs);
+        const view = reading.view(Object.values(store.read().libraries || {}));
+        const progress = new Map();
+        for (const book of view.books) for (const id of book.itemIds) progress.set(id, book);
+        const seen = new Set();
+        for (const { library, item } of books()) {
+          const id = item.hardcover?.id;
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          const copies = books().filter(entry => entry.item.hardcover?.id === id);
+          const record = copies.map(entry => progress.get(entry.item.id)).find(Boolean);
+          const local = kindredStatus(item, record);
+          const theirs = mine.get(String(id)) || null;
+          const remote = theirs?.status || null;
+          const last = item.hardcoverSynced?.status ?? null;
+          const remoteMoved = remote !== last;
+          const localMoved = local !== null && local !== last;
+          let status = remote;
+          let userBook = theirs?.id || null;
+          let readId = theirs?.readId || null;
+          const patch = {};
+
+          if (local && local !== remote && remote !== 'read' && localMoved && (!remoteMoved || (RANK[local] || 0) >= (RANK[remote] || 0))) {
+            userBook = await hc.setStatus(id, local, userBook);
+            status = local;
+            syncState.pushed += 1;
+            await pause(gapMs);
+            if (!readId && ['currently-reading', 'read'].includes(local)) { readId = await hc.readOf(userBook); await pause(gapMs); }
+            if (local === 'read') {
+              readId = await hc.setProgress(userBook, 1, { readId, pages: theirs?.pages, finished: true });
+              await pause(gapMs);
+            }
+          } else if (remote && remoteMoved && remote !== local) {
+            if (remote === 'read' && record?.status !== 'finished') {
+              reading.setPercent(item, library, 1, 'hardcover');
+              onFinished(item);
+              syncState.pulled += 1;
+            } else if (['paused', 'did-not-finish'].includes(remote)) {
+              // Kept until you open the book again; StoryGraph gets it on its next sync.
+              patch.storygraphHold = { status: remote, at: now() };
+              syncState.pulled += 1;
+            }
+          }
+
+          let percent = record?.percent ?? null;
+          if (status === 'currently-reading' && userBook) {
+            const there = theirs?.percent ?? null;
+            if (percent != null && (there == null || percent - there >= 0.01)) {
+              readId = await hc.setProgress(userBook, percent, { readId, pages: theirs?.pages });
+              syncState.pushed += 1;
+              await pause(gapMs);
+            } else if (there != null && (percent == null || there - percent >= 0.01)) {
+              reading.setPercent(item, library, there, 'hardcover');
+              percent = there;
+              syncState.pulled += 1;
+            }
+          }
+
+          // Stars you gave on finishing go to Hardcover too.
+          const stars = item.storygraphRating ?? null;
+          let rating = theirs?.rating ?? null;
+          if (stars && status === 'read' && userBook && stars !== rating && stars !== item.hardcoverSynced?.rating) {
+            await hc.setRating(userBook, stars);
+            rating = stars;
+            syncState.pushed += 1;
+            await pause(gapMs);
+          }
+          Object.assign(patch, { hardcoverStatus: status, hardcoverSynced: { status, percent, rating, at: now() } });
+          for (const copy of copies) store.updateItem(copy.library.id, copy.item.id, patch);
+        }
+      } catch (error) {
+        syncState.error = error.code === 'busy' ? 'Hardcover asked Kindred to slow down; the rest waits for the next sync.' : error.message;
+      } finally {
+        syncState.running = false;
+        syncState.at = now();
+      }
+      return { ...syncState };
+    });
+  }
+
+  const status = () => ({ ...state, sync: { ...syncState }, hardcover: Boolean(keyFor('hardcover')), ddd: Boolean(keyFor('doesTheDogDie')) });
+  return { fill, sync, discover, like, subjects, match, status };
 }
 
 const list = value => String(value || '').split(',').map(entry => entry.trim()).filter(Boolean);
@@ -315,6 +422,9 @@ export function createMoreSourcesRouter({ sources }) {
     const only = Array.isArray(req.body?.only) ? req.body.only.map(String).slice(0, 50) : null;
     sources.fill({ force: req.body?.force === true, only }).catch(() => {});
     return res.status(202).json(sources.status());
+  });
+  router.post('/hardcover/sync', async (_req, res) => {
+    try { return res.json(await sources.sync()); } catch (error) { return fail(res, error); }
   });
   router.get('/hardcover/discover', async (req, res) => {
     try {

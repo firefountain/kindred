@@ -5,6 +5,7 @@ import { checkSources, clearCache, forgetStoreKey, forgetStoryGraphCookies, forg
 import { ago, formatBytes, plural } from '../library/books.js';
 import { fillFromStoryGraph, getStoryGraphPrefs, getStoryGraphShelfStatus, saveStoryGraphPrefs, syncStoryGraph } from '../api/storygraph.js';
 import { saveTheme, savedTheme } from '../library/theme.js';
+import { getSourcesStatus, syncHardcover } from '../api/sources.js';
 
 const THEMES = [['system', 'Same as this computer'], ['light', 'Light'], ['dark', 'Dark']];
 const settings = ref(null);
@@ -83,6 +84,28 @@ async function flipPref(key) { sgPrefs.value = await saveStoryGraphPrefs({ [key]
 onBeforeUnmount(() => clearTimeout(sgWatch));
 const startSync = () => run('storygraph', async () => { sgShelf.value = await syncStoryGraph(); readShelfSync(); });
 const lookAgain = () => run('storygraph', async () => { sgShelf.value = await fillFromStoryGraph(true); readShelfSync(); });
+// Hardcover: reading status, progress and stars, both ways.
+const hcSync = ref(null);
+let hcWatch = null;
+async function readHardcoverSync() {
+  clearTimeout(hcWatch);
+  try {
+    hcSync.value = (await getSourcesStatus()).sync;
+    if (hcSync.value?.running) hcWatch = setTimeout(readHardcoverSync, 2000);
+  } catch { hcSync.value = null; }
+}
+onMounted(readHardcoverSync);
+onBeforeUnmount(() => clearTimeout(hcWatch));
+const startHardcoverSync = () => run('hardcover-sync', async () => { hcSync.value = await syncHardcover(); });
+const hardcoverLine = computed(() => {
+  const sync = hcSync.value;
+  if (!sync) return '';
+  if (sync.running) return 'Syncing with Hardcover.';
+  if (sync.error) return sync.error;
+  if (!sync.at) return 'Kindred syncs your reading with Hardcover in the background, after StoryGraph.';
+  const moves = [sync.pushed && `${plural(sync.pushed, 'change')} sent to Hardcover`, sync.pulled && `${plural(sync.pulled, 'change')} taken from it`].filter(Boolean).join(', ');
+  return `Synced with Hardcover ${ago(sync.at)}. ${moves ? `${moves}.` : 'Already in step.'}`;
+});
 const syncLine = computed(() => {
   const value = sgShelf.value;
   if (!value) return '';
@@ -171,6 +194,11 @@ onMounted(load);
                 <KButton type="submit" :working="busy === source.id" :disabled="!keys[source.id]?.trim() || Boolean(busy)">{{ busy === source.id ? 'Saving' : 'Save key' }}</KButton>
                 <a :href="source.keyUrl" target="_blank" rel="noreferrer">Get a key</a>
               </form>
+            </div>
+            <div v-if="source.id === 'hardcover' && source.on && source.hasKey && hcSync" class="key sync">
+              <p :class="hcSync.error ? 'k-alarm' : 'k-muted'" role="status">{{ hardcoverLine }}</p>
+              <p class="k-muted">What you are reading, how far you are, pauses, give-ups and stars go both ways. A book read on Hardcover is never moved back.</p>
+              <KButton :working="busy === 'hardcover-sync' || hcSync.running" :disabled="Boolean(busy) || hcSync.running" @click="startHardcoverSync">{{ hcSync.running ? 'Syncing' : 'Sync now' }}</KButton>
             </div>
             <p v-if="problem.about === source.id" class="k-alarm problem" role="alert">{{ problem.text }}</p>
           </li>
