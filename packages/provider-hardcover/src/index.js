@@ -255,6 +255,12 @@ export function createHardcoverProvider({ token, fetchImpl = fetch, timeoutMs = 
       const data = await gql('mutation($id: Int!, $o: UserBookUpdateInput!) { update_user_book(id: $id, object: $o) { id error } }', { id: userBookId, o: { rating } });
       if (data.update_user_book?.error) throw new Error(`Hardcover: ${data.update_user_book.error}`);
     },
+    /** Hardcover's books for these ISBNs: one request, each book once. */
+    async byIsbns(isbns = []) {
+      const wanted = [...new Set(isbns.map(isbn => String(isbn).replace(/[^\dX]/gi, '')).filter(Boolean))].slice(0, 250);
+      if (!wanted.length) return [];
+      return (await search({ filter: `isbns:=[${wanted.join(',')}]`, perPage: 100 })).books;
+    },
     /** Hardcover's copy of each book asked for, or null: one request for up to 30. */
     async match(wanted = []) {
       const titles = [...new Set(wanted.flatMap(book => [book.title, String(book.title || '').split(':')[0].trim()]).filter(Boolean))].slice(0, 60);

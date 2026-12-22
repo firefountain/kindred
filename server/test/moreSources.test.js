@@ -182,3 +182,32 @@ test('a search in plain words finds books by their tags and by their own descrip
   assert.equal(answer.books.find(entry => entry.id === '2').byDescription, true);
   assert.equal(answer.books[0].description, undefined);
 });
+
+test('Talpa books are found on Hardcover by ISBN, kept unless ruled out, and lead when the tags agree', async () => {
+  const hcBook = (id, extra) => ({ id, title: extra.title, authors: ['A'], genres: [], tags: [], warnings: [], moods: [], readers: 50, description: '', isbns: [], ...extra });
+  const libraries = { lib_local: { id: 'lib_local', items: [] } };
+  const sources = createMoreSources({
+    store: { read: () => ({ libraries }), updateItem: () => {} }, keyFor: id => ({ hardcover: 'k', libraryThing: 't' }[id] || ''), pause: async () => {}, now: () => 1000,
+    searchOpenLibrary: async () => [],
+    makeLibraryThing: () => ({ talpa: async () => ({ remaining: 41, warning: '', works: [
+      { workId: '1', rank: 1, title: 'Midwife', isbns: ['111'] },
+      { workId: '2', rank: 2, title: 'Children of Men', isbns: ['222'] },
+      { workId: '3', rank: 3, title: 'Gory One', isbns: ['333'] },
+    ] }) }),
+    makeHardcover: () => ({
+      discover: async () => ({ books: [hcBook('9', { title: 'Tagged', genres: ['Post-Apocalyptic'] })], found: 1 }),
+      byIsbns: async () => [
+        hcBook('1', { title: 'Midwife', isbns: ['111'], genres: ['Post-Apocalyptic'] }),
+        hcBook('2', { title: 'Children of Men', isbns: ['222'], genres: ['Dystopian'] }),
+        hcBook('3', { title: 'Gory One', isbns: ['333'], genres: ['Post-Apocalyptic'], warnings: ['Gore'] }),
+      ],
+    }),
+  });
+  const answer = await sources.ask('post-apocalyptic, no gore');
+  const ids = answer.books.map(book => book.id);
+  assert.equal(ids[0], '1'); // Talpa and the tags agree
+  assert.ok(ids.includes('2')); // Talpa alone, nothing ruled out
+  assert.ok(!ids.includes('3')); // has gore
+  assert.deepEqual(answer.books[0].sources, ['LibraryThing']);
+  assert.equal(answer.talpa.remaining, 41);
+});

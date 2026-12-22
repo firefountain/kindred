@@ -17,6 +17,7 @@ const SOURCES = [
   { id: 'crossref', name: 'Crossref', about: 'Academic books and papers.', on: false },
   // Not used for book details: these add moods, topics and what's in a book.
   { id: 'hardcover', name: 'Hardcover', about: 'Moods, genres, tags and content warnings, and searching by them. Needs your free API key.', on: true, key: 'HARDCOVER_API_KEY', keyUrl: 'https://hardcover.app/account/api', extra: true },
+  { id: 'libraryThing', name: 'LibraryThing Talpa', about: 'Search in plain words that understands what you mean, for Describe it in the Store. 50 searches a day. Needs your free LibraryThing token.', on: true, key: 'LIBRARYTHING_TOKEN', keyUrl: 'https://www.librarything.com/developer', extra: true },
   { id: 'doesTheDogDie', name: 'DoesTheDogDie', about: 'What readers say happens in a book: does the dog die, and hundreds more. Needs your free API key.', on: true, key: 'DDD_API_KEY', keyUrl: 'https://www.doesthedogdie.com/profile', extra: true },
 ];
 const byId = new Map(SOURCES.map(source => [source.id, source]));

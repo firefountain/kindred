@@ -11,11 +11,13 @@
     "telegram:pull": "node scripts/telegram-pull.js"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "@kindred/epub-core": "workspace:*",
     "@kindred/metadata-service": "workspace:*",
     "@kindred/provider-annas-archive": "workspace:*",
     "@kindred/provider-doesthedogdie": "workspace:*",
     "@kindred/provider-hardcover": "workspace:*",
+    "@kindred/provider-librarything": "workspace:*",
     "@kindred/provider-publications": "workspace:*",
     "@kindred/provider-storygraph": "workspace:*",
     "@kindred/provider-usenet": "workspace:*",

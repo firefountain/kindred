@@ -5,7 +5,7 @@ import { checkSources, clearCache, forgetStoreKey, forgetStoryGraphCookies, forg
 import { ago, formatBytes, plural } from '../library/books.js';
 import { fillFromStoryGraph, getStoryGraphPrefs, getStoryGraphShelfStatus, saveStoryGraphPrefs, syncStoryGraph } from '../api/storygraph.js';
 import { saveTheme, savedTheme } from '../library/theme.js';
-import { getSourcesStatus, syncHardcover } from '../api/sources.js';
+import { getCatalogue, getSourcesStatus, syncHardcover } from '../api/sources.js';
 
 const THEMES = [['system', 'Same as this computer'], ['light', 'Light'], ['dark', 'Dark']];
 const settings = ref(null);
@@ -96,6 +96,28 @@ async function readHardcoverSync() {
 }
 onMounted(readHardcoverSync);
 onBeforeUnmount(() => clearTimeout(hcWatch));
+// Kindred's own catalogue, for searching in plain words by meaning.
+const catalogue = ref(null);
+let catalogueWatch = null;
+async function readCatalogue() {
+  clearTimeout(catalogueWatch);
+  try {
+    catalogue.value = await getCatalogue();
+    if (catalogue.value.running) catalogueWatch = setTimeout(readCatalogue, 5000);
+  } catch { catalogue.value = null; }
+}
+onMounted(readCatalogue);
+onBeforeUnmount(() => clearTimeout(catalogueWatch));
+const catalogueLine = computed(() => {
+  const value = catalogue.value;
+  if (!value) return '';
+  const count = number => number.toLocaleString();
+  if (!value.books) return value.running ? 'Starting Kindred’s own catalogue.' : 'Kindred’s own catalogue starts filling shortly.';
+  const share = `${count(value.indexed)} books searchable by meaning`;
+  if (value.running) return `${share}; filling in the background (${count(value.books)} of ${count(value.target)}).`;
+  if (value.error) return `${share}. Paused: ${value.error}`;
+  return `${share}, on this computer.`;
+});
 const startHardcoverSync = () => run('hardcover-sync', async () => { hcSync.value = await syncHardcover(); });
 const hardcoverLine = computed(() => {
   const sync = hcSync.value;
@@ -199,6 +221,8 @@ onMounted(load);
               <p :class="hcSync.error ? 'k-alarm' : 'k-muted'" role="status">{{ hardcoverLine }}</p>
               <p class="k-muted">What you are reading, how far you are, pauses, give-ups and stars go both ways. A book read on Hardcover is never moved back.</p>
               <KButton :working="busy === 'hardcover-sync' || hcSync.running" :disabled="Boolean(busy) || hcSync.running" @click="startHardcoverSync">{{ hcSync.running ? 'Syncing' : 'Sync now' }}</KButton>
+              <p v-if="catalogueLine" class="k-muted" role="status">{{ catalogueLine }}</p>
+              <p class="k-muted">Describe it in the Store searches this catalogue by what books are about, with a small model on this computer: no limit, nothing sent anywhere.</p>
             </div>
             <p v-if="problem.about === source.id" class="k-alarm problem" role="alert">{{ problem.text }}</p>
           </li>

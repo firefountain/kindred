@@ -18,6 +18,8 @@ import { configureStoryGraph, readStoryGraphPrefs, storyGraphProvider } from './
 import { escapeXml } from '@kindred/epub-core';
 import { createStoryGraphShelf } from './storygraphShelf.js';
 import { createMoreSources, createMoreSourcesRouter } from './moreSources.js';
+import { createCatalogue } from './catalogue.js';
+import { createHardcoverProvider } from '@kindred/provider-hardcover';
 import { createDiskCache } from './diskCache.js';
 import { createStoryGraphRouter } from './storygraphApi.js';
 import { createComicCatalogue } from './comicCatalogue.js';
@@ -143,8 +145,13 @@ export function createApp(options = {}) {
     onFinished: () => { setTimeout(sendNextUpNext, 0); },
   });
   // Hardcover and DoesTheDogDie run after StoryGraph, and soon after a key is saved.
+  // Kindred's own catalogue of Hardcover's most-read books, searched by meaning on this computer.
+  const catalogue = options.catalogue || createCatalogue({
+    dir: DATA_DIR, log: message => console.warn(message),
+    hardcover: () => { const key = settings.keyFor('hardcover'); return key ? createHardcoverProvider({ token: key }) : null; },
+  });
   const moreSources = options.moreSources || createMoreSources({
-    store, reading, onFinished: () => { setTimeout(sendNextUpNext, 0); },
+    store, reading, catalogue, onFinished: () => { setTimeout(sendNextUpNext, 0); },
     // StoryGraph joins plain-word searches when they say a mood, pace or one of its genres.
     searchStoryGraph: async parsed => {
       if (!storyGraphProvider()) return [];
@@ -155,8 +162,12 @@ export function createApp(options = {}) {
     keyFor: id => settings.keyFor(id), log: message => console.warn(message), taste: () => storygraph.taste(),
     cache: createDiskCache(path.join(DATA_DIR, 'cache', 'more-sources'), { maxBytes: 10 * 1024 * 1024 }),
   });
+  // The catalogue fills on its own, soon after start and after a key is saved; it resumes where it stopped.
+  const buildCatalogue = delay => { const timer = setTimeout(() => catalogue.build().catch(() => {}), delay); timer.unref?.(); };
+  if (!options.catalogue && !options.dataDir) buildCatalogue(20_000);
   let moreTimer = null;
   settings.metadata.onChange(() => {
+    if (!options.catalogue) buildCatalogue(5000);
     clearTimeout(moreTimer);
     moreTimer = setTimeout(() => moreSources.fill().then(() => moreSources.sync()).catch(error => console.warn(`Hardcover/DoesTheDogDie: ${error.message}`)), 3000);
     moreTimer.unref?.();
@@ -950,6 +961,7 @@ export function createApp(options = {}) {
   app.use('/api/v1/settings', createSettingsRouter(settings, { local }));
   app.get('/api/v1/covers', createCoverHandler(settings.caches.covers));
   app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, comics, searches: settings.caches.searches, lock: withMtpLock, upload: kindle.uploadBookToKindle, toKindle, onStoryGraph: () => storyGraphSoon(2000), onShelfChange: () => storyGraphSoon() }));
+  app.get('/api/v1/sources/catalogue', (request, response) => response.json(catalogue.status()));
   app.use('/api/v1/sources', createMoreSourcesRouter({ sources: moreSources }));
   app.use('/api/v1/storygraph', createStoryGraphRouter({ shelf: storygraph, store, cache: createDiskCache(path.join(DATA_DIR, 'cache', 'storygraph-browse'), { maxBytes: 5 * 1024 * 1024 }) }));
 

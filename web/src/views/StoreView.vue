@@ -266,6 +266,7 @@ async function ask() {
 const UNDERSTOOD_CLASS = { without: 'without', like: 'like' };
 const refineOpen = ref(true);
 const askSources = ref('');
+const talpa = ref(null); // LibraryThing's Talpa: on, searches left today, and any trouble
 const sourcesOf = book => book.sources?.length ? book.sources : [book.fromHardcover ? 'Hardcover' : 'StoryGraph'];
 async function askOnHardcover() {
   if (moodBusy.value) return;
@@ -282,7 +283,8 @@ async function askOnHardcover() {
     topicPicks.value = {};
     viaHardcover.value = true;
     hcFound.value = answer.found;
-    askSources.value = Object.entries(answer.sources || {}).map(([name, count]) => `${count} from ${name}`).join(', ');
+    askSources.value = Object.entries(answer.sources || {}).filter(([, count]) => count).map(([name, count]) => `${count} from ${name}`).join(', ');
+    talpa.value = answer.talpa || null;
     moodPage.value = 1;
     moodEnd.value = true;
     if (!answer.books.length) moodProblem.value = 'Nothing on Hardcover, Open Library or StoryGraph fits that. Try fewer things, or other words.';
@@ -591,6 +593,9 @@ onBeforeUnmount(stopPolling);
           <span v-if="asked.rest.length" class="k-muted small">· {{ asked.understood.length ? 'not used' : 'searched as words' }}: {{ asked.rest.join(', ') }}</span>
           <span v-if="hcReady && asked.paces.length" class="k-muted small">· pace only ranks, Hardcover has none</span>
           <span v-if="loosened" class="k-muted small">· nothing had all of it, so these have most of it</span>
+          <span v-if="talpa?.on && talpa.note" class="k-alarm small">· LibraryThing: {{ talpa.note }}</span>
+          <span v-else-if="talpa?.on && talpa.remaining != null" class="k-muted small">· Talpa: {{ talpa.remaining }} searches left today</span>
+          <span v-else-if="talpa && !talpa.on" class="k-muted small">· <button type="button" class="clear" @click="emit('settings')">Add a LibraryThing token</button> for a search that understands what you mean</span>
         </div>
         <details class="refine" :open="refineOpen" @toggle="refineOpen = $event.target.open">
         <summary>{{ asked ? 'Refine by hand' : 'Or pick it by hand' }}</summary>
@@ -682,7 +687,8 @@ onBeforeUnmount(stopPolling);
               <p class="k-data k-muted"><span v-for="name in sourcesOf(book)" :key="name" class="source" :title="`Found on ${name}`">{{ name }}</span>{{ [book.year, book.pages && `${book.pages} pages`].filter(Boolean).join(' · ') }}</p>
               <p v-if="showHidden && !fitsTopics(book)" class="k-alarm small">{{ whyHidden(book) }}</p>
               <p v-if="book.why" class="k-muted small why">{{ book.why }}</p>
-              <p v-if="book.byDescription" class="k-muted small">Readers have not tagged it that way; its description says so.</p>
+              <p v-if="book.meaning && book.meaning >= 0.8" class="k-muted small">Close to what you described.</p>
+              <p v-else-if="book.byDescription" class="k-muted small">Readers have not tagged it that way; its description says so.</p>
               <p v-if="book.missing?.length" class="k-muted small">Has most of it; no {{ book.missing.join(', ').toLowerCase() }}</p>
               <p v-if="notes[book.id]?.lot.length || notes[book.id]?.some.length" class="notes">
                 <span class="k-muted">In it, from {{ notes[book.id].from || 'StoryGraph' }}</span>

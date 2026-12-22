@@ -5,6 +5,7 @@ const BASE = '/api/v1/sources';
 const csv = values => encodeURIComponent((values || []).join(','));
 
 export const getSourcesStatus = () => apiRequest(`${BASE}/status`);
+export const getCatalogue = () => apiRequest(`${BASE}/catalogue`);
 export const syncHardcover = () => apiRequest(`${BASE}/hardcover/sync`, { method: 'POST' });
 export const fillFromSources = ({ force = false, only = null } = {}) => apiRequest(`${BASE}/fill`, { method: 'POST', body: { force, only } });
 export const discoverOnHardcover = ({ moods = [], genres = [], with: wanted = [], without = [], any = false, length = '', page = 1, about = '', subjects = [], subjectsAny = false, sort = 'for-you' }) =>

@@ -1,6 +1,7 @@
 import express from 'express';
 import { createHardcoverProvider } from '@kindred/provider-hardcover';
 import { createDoesTheDogDieProvider } from '@kindred/provider-doesthedogdie';
+import { createLibraryThingProvider } from '@kindred/provider-librarything';
 import { bookTags, describedAs, fitOf, parseQuery, spellingsOf, standardAbout, standardContent } from '@kindred/tags';
 import { bookKey, collapseSeries } from './storygraphShelf.js';
 
@@ -130,13 +131,15 @@ export function kindredStatus(item, record) {
   return status || item.storygraphStatus || (item.upNext ? 'to-read' : null);
 }
 
-export function createMoreSources({ store, keyFor, searchStoryGraph = null, searchOpenLibrary = parsed => openLibraryBySubject(parsed), reading = null, onFinished = () => {}, taste = null, now = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), gapMs = 1200, dddGapMs = 4000, log = () => {}, cache = null, makeHardcover = token => createHardcoverProvider({ token }), makeDdd = apiKey => createDoesTheDogDieProvider({ apiKey }) }) {
+export function createMoreSources({ store, keyFor, searchStoryGraph = null, searchOpenLibrary = parsed => openLibraryBySubject(parsed), catalogue = null, reading = null, onFinished = () => {}, taste = null, now = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), gapMs = 1200, dddGapMs = 4000, log = () => {}, cache = null, makeHardcover = token => createHardcoverProvider({ token }), makeDdd = apiKey => createDoesTheDogDieProvider({ apiKey }), makeLibraryThing = token => createLibraryThingProvider({ token }) }) {
   const state = { running: false, done: 0, total: 0, foundHardcover: 0, foundDdd: 0, at: null, error: '' };
   const syncState = { running: false, at: null, pushed: 0, pulled: 0, error: '' };
   let queue = Promise.resolve();
   const serial = task => (queue = queue.then(task, task));
   const hardcover = () => { const key = keyFor('hardcover'); return key ? makeHardcover(key) : null; };
   const ddd = () => { const key = keyFor('doesTheDogDie'); return key ? makeDdd(key) : null; };
+  const libraryThing = () => { const key = keyFor('libraryThing'); return key ? makeLibraryThing(key) : null; };
+  const talpaState = { remaining: null, note: '' };
 
   const books = () => Object.values(store.read().libraries || {})
     .flatMap(library => (library.items || []).filter(item => (item.type || 'book') === 'book').map(item => ({ library, item })));
@@ -292,10 +295,49 @@ export function createMoreSources({ store, keyFor, searchStoryGraph = null, sear
     const hc = needHardcover();
     const parsed = parseQuery(text);
     const asked = parsed.about.length + parsed.with.length + parsed.without.length + parsed.moods.length + (parsed.length ? 1 : 0);
+    // LibraryThing's Talpa reads the whole sentence for what it means; each work is found on Hardcover by ISBN.
+    const fromTalpa = async () => {
+      const lt = libraryThing();
+      if (!lt || !String(text).trim()) return [];
+      const id = `talpa:${String(text).toLowerCase().replace(/\s+/g, ' ').trim()}`;
+      const kept = cache?.get(id);
+      let answer = kept && now() - kept.at < 7 * DAY ? kept.value : null;
+      if (!answer) {
+        answer = await lt.talpa(text, { limit: 30 });
+        cache?.set(id, answer);
+        if (Number.isFinite(answer.remaining)) talpaState.remaining = answer.remaining;
+      }
+      talpaState.note = answer.warning || '';
+      const copies = await hc.byIsbns(answer.works.flatMap(work => work.isbns.slice(0, 5)));
+      return answer.works.map(work => {
+        const copy = copies.find(book => book.isbns.some(isbn => work.isbns.includes(isbn))) || null;
+        return { book: copy || { id: `lt:${work.workId}`, title: work.title, authors: [], url: work.url, genres: [], tags: [], warnings: [], moods: [] }, rank: work.rank, url: work.url };
+      });
+    };
+    // Kindred's own catalogue, searched by meaning: the closest books, while they stay close to the best one.
+    const fromMeaning = async () => {
+      if (!catalogue?.ready()) return [];
+      const near = await catalogue.search(text, { count: 120 });
+      // Each book's match is weighed against the best one's: 1 is the best.
+      return near.filter(({ match }) => match >= 0.55).slice(0, 60).map(({ book, match }) => ({ book, similarity: match }));
+    };
+    const meaningQuietly = () => fromMeaning().catch(error => { log(`Catalogue: ${error.message}`); return []; });
     if (!asked && !parsed.like) {
-      // Nothing Kindred has a tag for: Hardcover's own word search.
-      const answer = parsed.rest.length ? await pool(hc, { about: parsed.rest.join(' ') }, 1) : { books: [], found: 0 };
-      return { parsed, books: rankBooks(answer.books, profile(), { sort, have: have(), relevance: true }).map(book => ({ ...lean(book), sources: ['Hardcover'] })), found: answer.found, loosened: false, sources: { Hardcover: answer.books.length } };
+      // Nothing Kindred has a tag for: Talpa's reading of it first, then Hardcover's own word search.
+      const [near, talpa, answer] = await Promise.all([
+        meaningQuietly(),
+        fromTalpa().catch(error => { log(`Talpa: ${error.message}`); talpaState.note = error.message; return []; }),
+        parsed.rest.length ? pool(hc, { about: parsed.rest.join(' ') }, 1) : Promise.resolve({ books: [], found: 0 }),
+      ]);
+      const seen = new Set();
+      const books = [
+        ...near.map(({ book, similarity }) => ({ ...lean(book), sources: ['Hardcover'], meaning: similarity })),
+        ...talpa.map(({ book, rank }) => ({ ...lean(book), sources: ['LibraryThing'], talpaRank: rank })),
+        ...rankBooks(answer.books, profile(), { sort, have: have(), relevance: true }).map(book => ({ ...lean(book), sources: ['Hardcover'] })),
+      ].filter(book => { const id = bookKey(book.title, book.authors || []); if (seen.has(id)) return false; seen.add(id); return true; });
+      const mine = have();
+      for (const book of books) book.owned = book.owned ?? mine.has(bookKey(book.title, book.authors || []));
+      return { parsed, books, found: books.length, loosened: false, sources: { Hardcover: near.length + answer.books.length, LibraryThing: talpa.length }, talpa: { on: Boolean(libraryThing()), remaining: talpaState.remaining, note: talpaState.note } };
     }
     const content = { with: parsed.with, without: parsed.without, length: parsed.length };
     const fromHardcover = async () => {
@@ -309,10 +351,12 @@ export function createMoreSources({ store, keyFor, searchStoryGraph = null, sear
       return out;
     };
     const quietly = promise => promise.catch(error => { log(`Search: ${error.message}`); return []; });
-    const [hcBooks, olBooks, sgBooks] = await Promise.all([
+    const [hcBooks, olBooks, sgBooks, ltBooks, near] = await Promise.all([
       fromHardcover(),
       quietly(parsed.about.length ? searchOpenLibrary(parsed) : Promise.resolve([])),
       quietly(searchStoryGraph ? searchStoryGraph(parsed) : Promise.resolve([])),
+      fromTalpa().catch(error => { log(`Talpa: ${error.message}`); talpaState.note = error.message; return []; }),
+      meaningQuietly(),
     ]);
 
     // One entry per book; the others borrow their Hardcover copy's tags, warnings and description.
@@ -332,6 +376,17 @@ export function createMoreSources({ store, keyFor, searchStoryGraph = null, sear
     const others = [...olBooks.map(book => [book, 'Open Library']), ...sgBooks.map(book => [book, 'StoryGraph'])];
     const copies = others.length ? await match(others.map(([book]) => ({ title: book.title, authors: book.authors || [] })).slice(0, 60)).catch(() => []) : [];
     others.forEach(([book, source], index) => add(book, source, copies[index] || null));
+    for (const { book, rank } of ltBooks) {
+      add(book, 'LibraryThing');
+      const entry = byKey.get(bookKey(book.title, book.authors || []));
+      entry.talpaRank = Math.min(entry.talpaRank || Infinity, rank);
+    }
+    for (const { book, similarity } of near) {
+      add(book, 'Hardcover');
+      const entry = byKey.get(bookKey(book.title, book.authors || []));
+      entry.meaning = Math.max(entry.meaning || 0, similarity);
+      if (!entry.book.description) entry.book = { ...entry.book, description: book.description };
+    }
 
     const checked = [...byKey.values()].map(entry => {
       const { book, extra } = entry;
@@ -348,20 +403,29 @@ export function createMoreSources({ store, keyFor, searchStoryGraph = null, sear
       const solid = [...parsed.about, ...parsed.with].every(name => tagged.has(name) || (name === 'Pandemic' && tagged.has('Pandemic/Epidemic')));
       return { entry, solid, fit: fitOf(tags, parsed, { moods, pages: book.pages || 0 }) };
     });
-    let kept = checked.filter(({ fit }) => fit.fits);
+    // Talpa, or the meaning search, understood the sentence itself: those books stay unless they have something you said to leave out.
+    const understood = entry => Boolean(entry.talpaRank || entry.meaning);
+    let kept = checked.filter(({ fit, entry }) => fit.fits || (understood(entry) && !fit.clash.length));
     const loosened = kept.length < 5;
     // Too few with everything: the ones with most of it, nothing asked to be left out.
-    if (loosened) kept = checked.filter(({ fit }) => fit.score > 0).sort((a, b) => b.fit.score - a.fit.score).slice(0, 40);
+    if (loosened) kept = checked.filter(({ fit, entry }) => fit.score > 0 || (understood(entry) && !fit.clash.length)).sort((a, b) => b.fit.score - a.fit.score).slice(0, 40);
     const byId = new Map(kept.map(({ entry, fit, solid }) => [entry.book.id, { entry, fit, solid }]));
     const ranked = rankBooks(kept.map(({ entry }) => ({ ...entry.book, moods: [...new Set([...(entry.book.moods || []), ...entry.extra.moods])] })), profile(), { sort, have: have() })
       .sort((a, b) => (byId.get(b.id).fit.score - byId.get(a.id).fit.score) * (loosened ? 1 : 0) || byId.get(b.id).solid - byId.get(a.id).solid)
       .map(book => {
         const { entry, fit, solid } = byId.get(book.id);
-        return { ...lean(book), sources: entry.sources, storygraphId: entry.storygraphId || '', pace: entry.pace || book.pace || '', missing: fit.missing, byDescription: !solid };
+        return { ...lean(book), sources: entry.sources, storygraphId: entry.storygraphId || '', pace: entry.pace || book.pace || '', missing: understood(entry) && !fit.fits ? [] : fit.missing, byDescription: !solid && !understood(entry), talpaRank: entry.talpaRank || null, meaning: entry.meaning || null };
       });
+    // Closest in meaning first, a lift for fitting every tag and for Talpa's choices; the ranking above breaks ties.
+    const weigh = (book, index) => 0.35 * (book.meaning || 0) + (byId.get(book.id).fit.fits ? 0.2 : 0)
+      + (book.talpaRank ? 0.1 * Math.max(0, 1 - book.talpaRank / 30) + 0.05 : 0) + 0.04 * (1 - index / Math.max(1, ranked.length));
+    if (sort === 'for-you' && ranked.some(book => book.meaning || book.talpaRank)) {
+      const weights = new Map(ranked.map((book, index) => [book, weigh(book, index)]));
+      ranked.sort((a, b) => weights.get(b) - weights.get(a));
+    }
     const counts = {};
     for (const book of ranked) for (const source of book.sources) counts[source] = (counts[source] || 0) + 1;
-    return { parsed, books: ranked, found: ranked.length, loosened, sources: counts };
+    return { parsed, books: ranked, found: ranked.length, loosened, sources: counts, talpa: { on: Boolean(libraryThing()), remaining: talpaState.remaining, note: talpaState.note } };
   }
   const lean = ({ description, ...book }) => book;
 
@@ -527,7 +591,7 @@ export function createMoreSources({ store, keyFor, searchStoryGraph = null, sear
     });
   }
 
-  const status = () => ({ ...state, sync: { ...syncState }, hardcover: Boolean(keyFor('hardcover')), ddd: Boolean(keyFor('doesTheDogDie')) });
+  const status = () => ({ ...state, sync: { ...syncState }, hardcover: Boolean(keyFor('hardcover')), ddd: Boolean(keyFor('doesTheDogDie')), libraryThing: Boolean(keyFor('libraryThing')), talpaRemaining: talpaState.remaining });
   return { fill, sync, ask, discover, like, subjects, match, status };
 }
 
