@@ -28,7 +28,7 @@ const props = defineProps({
   canDeleteFromKindle: Boolean,
   askingStoryGraph: Boolean,
 });
-const emit = defineEmits(['back', 'save', 'undo', 'find', 'storygraph', 'compare', 'send', 'delete-from-kindle', 'delete-from-shelf', 'store']);
+const emit = defineEmits(['back', 'save', 'undo', 'find', 'storygraph', 'compare', 'send', 'delete-from-kindle', 'delete-from-shelf', 'store', 'like']);
 
 const TYPES = [['book', 'Book'], ['comic', 'Comic'], ['periodical', 'Periodical'], ['dictionary', 'Dictionary'], ['document', 'Document']];
 const FIELDS = [
@@ -216,6 +216,12 @@ const warningGroups = computed(() => ['graphic', 'moderate', 'minor']
     return { severity, shown: items.slice(0, WARNINGS_SHOWN), more: items.slice(WARNINGS_SHOWN) };
   })
   .filter(group => group.shown.length));
+// The other sources: Hardcover's warnings with counts, DoesTheDogDie's yes and no.
+const hardcoverWarnings = computed(() => props.saved.hardcover?.warnings || []);
+const dddYes = computed(() => props.saved.ddd?.yes || []);
+const dddNo = computed(() => props.saved.ddd?.no || []);
+const hardcoverGenres = computed(() => (props.saved.hardcover?.genres || []).slice(0, 6).map(genre => genre.name));
+const hasTopics = computed(() => warningGroups.value.length || hardcoverWarnings.value.length || dddYes.value.length || dddNo.value.length);
 const nextSection = ref(null);
 function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoView(); }
 </script>
@@ -281,6 +287,7 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
           <div class="view-actions">
             <KButton class="edit" @click="editing = true">Edit details</KButton>
             <KButton v-if="onShelf && libraryId && fromShelf && progress?.status !== 'finished'" variant="ghost" :working="upNextBusy" :aria-pressed="inUpNext" @click="flipUpNext">{{ inUpNext ? 'In Up Next. Take out' : 'Add to Up Next' }}</KButton>
+            <KButton v-if="saved.type !== 'comic'" variant="ghost" @click="emit('like', saved.id)">More like this</KButton>
             <KButton v-if="saved.storygraphId" variant="ghost" class="heart" :disabled="mineBusy" :aria-pressed="favorite" @click="flipFavorite"><span aria-hidden="true">{{ favorite ? '♥' : '♡' }}</span> {{ favorite ? 'Favourite' : 'Add to favourites' }}</KButton>
           </div>
           <div class="mine">
@@ -348,7 +355,7 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
           <p class="legend"><span v-for="(part, index) in scale.parts" :key="part.label"><i :class="`tone-${index}`" aria-hidden="true" />{{ part.label }} {{ part.percent }}%</span></p>
         </div>
       </div>
-      <div v-if="warningGroups.length" class="block">
+      <div v-if="hasTopics" class="block">
         <h3>What’s in it</h3>
         <div v-for="group in warningGroups" :key="group.severity" class="severity">
           <h4>{{ DEPTH[group.severity] }}</h4>
@@ -360,7 +367,35 @@ function showNext() { nextSection.value.focus(); nextSection.value.scrollIntoVie
             <div class="warnings"><span v-for="warning in group.more" :key="warning.name">{{ warning.name }}<small v-if="warning.count"> {{ warning.count }}</small></span></div>
           </details>
         </div>
-        <p class="muted">Topics readers noted on StoryGraph. The number is how many of them did.</p>
+        <p v-if="warningGroups.length" class="muted">Topics readers noted on StoryGraph. The number is how many of them did.</p>
+        <div v-if="hardcoverWarnings.length" class="severity">
+          <h4>On Hardcover</h4>
+          <div class="warnings">
+            <span v-for="warning in hardcoverWarnings.slice(0, WARNINGS_SHOWN)" :key="warning.name">{{ warning.name }}<small v-if="warning.count"> {{ warning.count }}</small></span>
+          </div>
+          <details v-if="hardcoverWarnings.length > WARNINGS_SHOWN">
+            <summary>{{ hardcoverWarnings.length - WARNINGS_SHOWN }} more</summary>
+            <div class="warnings"><span v-for="warning in hardcoverWarnings.slice(WARNINGS_SHOWN)" :key="warning.name">{{ warning.name }}<small v-if="warning.count"> {{ warning.count }}</small></span></div>
+          </details>
+        </div>
+        <div v-if="dddYes.length" class="severity">
+          <h4>DoesTheDogDie: yes</h4>
+          <div class="warnings">
+            <span v-for="answer in dddYes.slice(0, WARNINGS_SHOWN)" :key="answer.name" :title="`${answer.yes} said yes, ${answer.no} said no`">{{ answer.name }}<small> {{ answer.yes }}/{{ answer.yes + answer.no }}</small></span>
+          </div>
+          <details v-if="dddYes.length > WARNINGS_SHOWN">
+            <summary>{{ dddYes.length - WARNINGS_SHOWN }} more</summary>
+            <div class="warnings"><span v-for="answer in dddYes.slice(WARNINGS_SHOWN)" :key="answer.name" :title="`${answer.yes} said yes, ${answer.no} said no`">{{ answer.name }}<small> {{ answer.yes }}/{{ answer.yes + answer.no }}</small></span></div>
+          </details>
+        </div>
+        <details v-if="dddNo.length" class="severity">
+          <summary>DoesTheDogDie: {{ dddNo.length }} things readers say are not in it</summary>
+          <div class="warnings none"><span v-for="answer in dddNo" :key="answer.name" :title="`${answer.no} said no, ${answer.yes} said yes`">{{ answer.name }}</span></div>
+        </details>
+        <p v-if="hardcoverWarnings.length || dddYes.length || dddNo.length" class="muted">
+          <template v-if="saved.hardcover?.url"><a :href="saved.hardcover.url" target="_blank" rel="noreferrer">Hardcover</a> counts readers per warning<template v-if="hardcoverGenres.length">; genres there: {{ hardcoverGenres.join(', ') }}</template>. </template>
+          <template v-if="saved.ddd?.url"><a :href="saved.ddd.url" target="_blank" rel="noreferrer">DoesTheDogDie</a> shows yes votes out of all votes.</template>
+        </p>
       </div>
     </section>
 

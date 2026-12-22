@@ -29,3 +29,5 @@ export const setMyTags = (itemId, tags) => apiRequest(`${BASE}/tags/${encodeURIC
 export const setFavorite = (itemId, on) => apiRequest(`${BASE}/favorite/${encodeURIComponent(itemId)}`, { method: 'PUT', body: { on } });
 export const getFromYourAuthors = () => apiRequest(`${BASE}/authors`);
 export const getPopular = () => apiRequest(`${BASE}/popular`);
+export const getContentNotes = ids => apiRequest(`${BASE}/notes?ids=${encodeURIComponent(ids.join(','))}`);
+export const wantBookOnStoryGraph = ({ title, authors = [] }) => apiRequest(`${BASE}/want-book`, { method: 'POST', body: { title, author: authors[0] || '' } });

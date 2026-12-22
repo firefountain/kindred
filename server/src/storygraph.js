@@ -143,7 +143,7 @@ export async function storyGraphPeek(query) {
   const sg = storyGraphProvider();
   const q = String(query || '').trim();
   if (!sg || !q) return null;
-  const key = `peek:${q.toLowerCase()}`;
+  const key = `peek3:${q.toLowerCase()}`;
   const cached = similarCache?.get(key);
   if (cached && Date.now() - cached.at < SIMILAR_TTL) return cached.value;
   try {
@@ -157,6 +157,8 @@ export async function storyGraphPeek(query) {
       rating: book.rating, reviews: book.insights?.reviews || null, pages: book.pages, series: book.series, seriesIndex: book.seriesIndex,
       tags: (book.tags || []).filter(tag => !/^(non-?)?fiction$/i.test(tag)), moods, pace,
       warnings: (book.insights?.warnings?.graphic || []).slice(0, 5).map(warning => warning.name),
+      lot: (book.insights?.warnings?.graphic || []).map(warning => warning.name),
+      some: (book.insights?.warnings?.moderate || []).map(warning => warning.name).filter(name => !(book.insights?.warnings?.graphic || []).some(warning => warning.name === name)),
     };
     similarCache?.set(key, value);
     return value;

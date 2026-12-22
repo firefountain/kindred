@@ -17,6 +17,7 @@ import { createLocalStore } from './localStore.js';
 import { configureStoryGraph, readStoryGraphPrefs, storyGraphProvider } from './storygraph.js';
 import { escapeXml } from '@kindred/epub-core';
 import { createStoryGraphShelf } from './storygraphShelf.js';
+import { createMoreSources, createMoreSourcesRouter } from './moreSources.js';
 import { createDiskCache } from './diskCache.js';
 import { createStoryGraphRouter } from './storygraphApi.js';
 import { createComicCatalogue } from './comicCatalogue.js';
@@ -140,6 +141,17 @@ export function createApp(options = {}) {
     cache: createDiskCache(path.join(DATA_DIR, 'cache', 'storygraph-pages'), { maxBytes: 10 * 1024 * 1024 }),
     onFinished: () => { setTimeout(sendNextUpNext, 0); },
   });
+  // Hardcover and DoesTheDogDie run after StoryGraph, and soon after a key is saved.
+  const moreSources = options.moreSources || createMoreSources({
+    store, keyFor: id => settings.keyFor(id), log: message => console.warn(message), taste: () => storygraph.taste(),
+    cache: createDiskCache(path.join(DATA_DIR, 'cache', 'more-sources'), { maxBytes: 10 * 1024 * 1024 }),
+  });
+  let moreTimer = null;
+  settings.metadata.onChange(() => {
+    clearTimeout(moreTimer);
+    moreTimer = setTimeout(() => moreSources.fill().catch(error => console.warn(`Hardcover/DoesTheDogDie: ${error.message}`)), 3000);
+    moreTimer.unref?.();
+  });
   let storyGraphTimer = null;
   let storyGraphOn = false;
   const storyGraphSoon = (delay = 60_000) => {
@@ -147,6 +159,7 @@ export function createApp(options = {}) {
     clearTimeout(storyGraphTimer);
     storyGraphTimer = setTimeout(() => {
       storygraph.fill().then(() => storygraph.sync()).then(() => storygraph.fromYourAuthors()).catch(error => console.warn(`StoryGraph: ${error.message}`))
+        .then(() => moreSources.fill()).catch(error => console.warn(`Hardcover/DoesTheDogDie: ${error.message}`))
         .finally(() => { storyGraphTimer = setTimeout(() => storyGraphSoon(0), 30 * 60_000); storyGraphTimer.unref?.(); });
     }, delay);
     storyGraphTimer.unref?.();
@@ -928,6 +941,7 @@ export function createApp(options = {}) {
   app.use('/api/v1/settings', createSettingsRouter(settings, { local }));
   app.get('/api/v1/covers', createCoverHandler(settings.caches.covers));
   app.use('/api/v1/store', createStoreRouter({ dataDir: DATA_DIR, store, local, comics, searches: settings.caches.searches, lock: withMtpLock, upload: kindle.uploadBookToKindle, toKindle, onStoryGraph: () => storyGraphSoon(2000), onShelfChange: () => storyGraphSoon() }));
+  app.use('/api/v1/sources', createMoreSourcesRouter({ sources: moreSources }));
   app.use('/api/v1/storygraph', createStoryGraphRouter({ shelf: storygraph, store, cache: createDiskCache(path.join(DATA_DIR, 'cache', 'storygraph-browse'), { maxBytes: 5 * 1024 * 1024 }) }));
 
   return { app, store, jobs, dataDir: DATA_DIR, security, withMtpLock, startStoryGraph };

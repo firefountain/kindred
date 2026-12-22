@@ -3,9 +3,11 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { KBookCover, KButton, KEmptyState } from '@kindred/ui';
 import { authorsLine, ago, formatBytes, plural } from '../library/books.js';
-import { discoverOnStoryGraph, getPopular, getStoryGraphMoods, getStoryGraphShelfStatus, peekStoryGraph, wantOnStoryGraph } from '../api/storygraph.js';
+import { topicName, topicsOf } from '../library/storygraph.js';
+import { discoverOnHardcover, getHardcoverSubjects, getSourcesStatus, likeOnHardcover, matchOnHardcover } from '../api/sources.js';
+import { discoverOnStoryGraph, getContentNotes, getPopular, getStoryGraphMoods, getStoryGraphShelfStatus, peekStoryGraph, wantBookOnStoryGraph, wantOnStoryGraph } from '../api/storygraph.js';
 
-const props = defineProps({ shelfItems: { type: Array, required: true }, find: { type: String, default: '' } });
+const props = defineProps({ shelfItems: { type: Array, required: true }, find: { type: String, default: '' }, like: { type: String, default: '' } });
 // `arrived` fires once a download has landed, so the shelf can be reloaded.
 const emit = defineEmits(['arrived', 'settings']);
 
@@ -44,32 +46,160 @@ const peek = ref(null);
 const sgReady = ref(false);
 const sgChoices = ref({ moods: [], paces: [], genres: [] });
 const wantMoods = ref([]);
+const topicPicks = ref({});
+const topicAny = ref(false);
+// With a Hardcover key, searches without a pace go to Hardcover: it filters by
+// what is in a book itself. Pace is StoryGraph's alone.
+const hcReady = ref(false);
+const viaHardcover = ref(false);
+// Hardcover only: start from a book you liked, words about the book, subjects, and the order.
+const likeItem = ref('');
+const likeTitle = ref('');
+const about = ref('');
+const subjects = ref([]);
+const subjectsAny = ref(false);
+const subjectInput = ref('');
+const subjectList = ref([]);
+const sortBy = ref('for-you');
+const SORTS = [['for-you', 'Best for you'], ['gems', 'Hidden gems'], ['popular', 'Most read']];
+const softMoods = ref(false);
+const likeChoices = computed(() => {
+  const seen = new Set();
+  return props.shelfItems.filter(item => (item.type || 'book') === 'book' && !seen.has(item.title) && seen.add(item.title))
+    .sort((a, b) => a.title.localeCompare(b.title));
+});
+const shelfSubjects = computed(() => subjectList.value.filter(subject => subject.shelf).slice(0, 14));
+function addSubject(name = subjectInput.value) {
+  const value = String(name || '').trim();
+  if (value && !subjects.value.some(entry => entry.toLowerCase() === value.toLowerCase())) subjects.value = [...subjects.value, value];
+  subjectInput.value = '';
+}
+const dropSubject = name => { subjects.value = subjects.value.filter(entry => entry !== name); };
+const flipSubject = name => (subjects.value.includes(name) ? dropSubject(name) : addSubject(name));
 const wantPaces = ref([]);
 const wantGenre = ref('');
+const moodResults = ref([]);
+const moodBusy = ref(false);
+const moodProblem = ref('');
+const toRead = ref([]);
+const wanted = ref({});
 const wantLength = ref('');
 const wantType = ref('');
 const skipSeries = ref(false);
 const skipToRead = ref(false);
-const anyFilter = computed(() => wantMoods.value.length || wantPaces.value.length || wantGenre.value || wantLength.value || wantType.value);
+const anyFilter = computed(() => wantMoods.value.length || wantPaces.value.length || wantGenre.value || wantLength.value || wantType.value || Object.keys(topicPicks.value).length
+  || likeItem.value || about.value.trim() || subjects.value.length);
 // Before any search: what is popular on StoryGraph this week, in your moods' order.
 const popular = ref([]);
 const popularBusy = ref(false);
 async function loadPopular() {
   if (popular.value.length || popularBusy.value) return;
   popularBusy.value = true;
-  try { popular.value = (await getPopular()).books; } catch { /* optional */ } finally { popularBusy.value = false; }
+  try { const { books } = await getPopular(); await vetWithHardcover(books); popular.value = books; } catch { /* optional */ } finally { popularBusy.value = false; }
 }
 watch(() => mode.value, value => { if (value === 'mood') loadPopular(); });
-const listed = computed(() => (moodResults.value.length ? moodResults.value : popular.value));
-const moodResults = ref([]);
-const moodBusy = ref(false);
-const moodProblem = ref('');
-const toRead = ref([]);
-const wanted = ref({});
+const sgBooks = computed(() => (moodResults.value.length ? moodResults.value : popular.value));
+
+// What's in each book: looked up on StoryGraph a few at a time, as results arrive.
+const notes = ref({});
+// One run at a time; it keeps going while new books arrive, and callers can wait on it.
+let notesJob = null;
+function loadNotes() {
+  notesJob ||= (async () => {
+    for (;;) {
+      const missing = sgBooks.value.map(book => book.id).filter(id => !(id in notes.value)).slice(0, 6);
+      if (!missing.length) break;
+      const answer = await getContentNotes(missing).catch(() => ({ notes: {} }));
+      notes.value = { ...notes.value, ...Object.fromEntries(missing.map(id => [id, answer.notes[id] || null])) };
+    }
+  })().finally(() => { notesJob = null; });
+  return notesJob;
+}
+watch(() => sgBooks.value.map(book => book.id).join(), loadNotes);
+const topicsIn = id => [...new Set([...(notes.value[id]?.lot || []), ...(notes.value[id]?.some || [])].map(topicName))];
+// Hardcover knows what is in most books: one request for a whole page, instead
+// of asking StoryGraph book by book. Books it has nothing on are left to StoryGraph.
+async function vetWithHardcover(books) {
+  if (!hcReady.value || !books.length) return;
+  const fresh = books.filter(book => !(book.id in notes.value));
+  if (!fresh.length) return;
+  try {
+    const { books: found } = await matchOnHardcover(fresh);
+    const known = {};
+    fresh.forEach((book, index) => { if (found[index]?.warnings?.length) known[book.id] = { lot: found[index].warnings, some: [], from: 'Hardcover' }; });
+    notes.value = { ...notes.value, ...known };
+  } catch { /* StoryGraph is asked instead */ }
+}
+// Each topic goes off, then "with", then "without", like the shelf.
+// (topicPicks is declared near the top: anyFilter reads it.)
+// Topics in these results first, then the ones from your shelf, so you can rule
+// something out before a book with it turns up.
+const TOPICS_SHOWN = 16;
+const allTopics = ref(false);
+const topicCounts = computed(() => {
+  const counts = {};
+  for (const book of sgBooks.value) for (const topic of topicsIn(book.id)) counts[topic] = (counts[topic] || 0) + 1;
+  return counts;
+});
+const topicFind = ref('');
+const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+// Your picks first, then A to Z: the most common ones, or all, or what you typed.
+const topicChoices = computed(() => {
+  const counts = topicCounts.value;
+  const shelf = {};
+  for (const item of props.shelfItems) for (const topic of topicsOf(item)) shelf[topic] = (shelf[topic] || 0) + 1;
+  const every = [...new Set([...Object.keys(counts), ...Object.keys(shelf)])];
+  const picked = Object.keys(topicPicks.value).sort(byName);
+  const find = topicFind.value.trim().toLowerCase();
+  let rest = every.filter(topic => !picked.includes(topic));
+  if (find) rest = rest.filter(topic => topic.toLowerCase().includes(find));
+  else if (!allTopics.value) rest = rest.sort((a, b) => (counts[b] || 0) - (counts[a] || 0) || (shelf[b] || 0) - (shelf[a] || 0)).slice(0, TOPICS_SHOWN);
+  return { picked, list: rest.sort(byName), total: every.length };
+});
+// Long lists on a result open with "+N more".
+const openNotes = ref({});
+function cycleTopic(topic) {
+  const next = { ...topicPicks.value };
+  if (!next[topic]) next[topic] = 'with';
+  else if (next[topic] === 'with') next[topic] = 'without';
+  else delete next[topic];
+  topicPicks.value = next;
+}
+const topicLabel = topic => (topicPicks.value[topic] === 'without' ? `no ${topic.toLowerCase()}` : topic.toLowerCase());
+// With topics picked, a book shows once its notes say it fits. "Without" always
+// means none of them; "with" means all of them, or any one with the switch.
+const fitsTopics = book => {
+  const picks = Object.entries(topicPicks.value);
+  if (!picks.length) return true;
+  if (!notes.value[book.id]) return false;
+  const own = new Set([...topicsIn(book.id), ...(book.tags || []).map(topicName)].map(topic => topic.toLowerCase()));
+  const withs = picks.filter(([, how]) => how === 'with').map(([topic]) => topic.toLowerCase());
+  const withouts = picks.filter(([, how]) => how === 'without').map(([topic]) => topic.toLowerCase());
+  if (withouts.some(topic => own.has(topic))) return false;
+  if (!withs.length) return true;
+  return topicAny.value ? withs.some(topic => own.has(topic)) : withs.every(topic => own.has(topic));
+};
+const showHidden = ref(false);
+const listed = computed(() => (showHidden.value ? sgBooks.value : sgBooks.value.filter(fitsTopics)));
+const hiddenByTopics = computed(() => sgBooks.value.filter(book => book.id in notes.value && !fitsTopics(book)).length);
+const matching = computed(() => sgBooks.value.filter(fitsTopics).length);
+// Why a book is out: the "with" topics it lacks and the "without" topics it has.
+const whyHidden = book => {
+  if (!notes.value[book.id]) return book.id in notes.value ? 'Hidden: no source has topics for it' : 'Still checking what’s in it';
+  const own = new Set(topicsIn(book.id).map(topic => topic.toLowerCase()));
+  const reasons = Object.entries(topicPicks.value)
+    .filter(([topic, how]) => (how === 'with' ? !own.has(topic.toLowerCase()) : own.has(topic.toLowerCase())))
+    .map(([topic, how]) => (how === 'with' ? `no ${topic.toLowerCase()}` : `has ${topic.toLowerCase()}`));
+  return `Hidden: ${reasons.join(', ')}`;
+};
 const lists = { wantMoods, wantPaces };
 // Takes the ref's name: refs passed from the template arrive already unwrapped.
 const flip = (name, value) => { const list = lists[name]; list.value = list.value.includes(value) ? list.value.filter(entry => entry !== value) : [...list.value, value]; };
 async function loadStoryGraph() {
+  getSourcesStatus().then(status => {
+    hcReady.value = status.hardcover;
+    if (status.hardcover) getHardcoverSubjects().then(answer => { subjectList.value = answer.subjects; }).catch(() => {});
+  }).catch(() => {});
   try {
     const status = await getStoryGraphShelfStatus();
     sgReady.value = status.configured;
@@ -81,23 +211,99 @@ async function loadStoryGraph() {
 const moodPage = ref(1);
 const moreBusy = ref(false);
 const moodEnd = ref(false);
+// StoryGraph cannot search by what is in a book, so with topics picked this pages
+// through its mood results and checks each book, until enough of them fit.
+const WANT_MATCHES = 10;
+const MAX_PAGES = 8;
+const scan = ref(null);
 async function findByMood(more = false) {
   if (moodBusy.value || moreBusy.value || !anyFilter.value) return;
   const busy = more ? moreBusy : moodBusy;
   busy.value = true;
   moodProblem.value = '';
-  const page = more ? moodPage.value + 1 : 1;
+  showHidden.value = false;
+  const topics = Object.keys(topicPicks.value).length > 0;
+  if (hcReady.value && (likeItem.value || !wantPaces.value.length)) return findOnHardcover(more, busy);
+  viaHardcover.value = false;
+  const target = (more ? matching.value : 0) + WANT_MATCHES;
+  let page = more ? moodPage.value + 1 : 1;
+  let first = !more;
   try {
-    const { books } = await discoverOnStoryGraph({ moods: wantMoods.value, paces: wantPaces.value, genres: wantGenre.value ? [wantGenre.value] : [], page, length: wantLength.value, type: wantType.value, skipSeries: skipSeries.value, skipToRead: skipToRead.value });
-    const seen = new Set(more ? moodResults.value.map(book => book.id) : []);
-    const fresh = books.filter(book => !seen.has(book.id));
-    moodResults.value = more ? [...moodResults.value, ...fresh] : fresh;
-    moodPage.value = page;
-    moodEnd.value = !books.length;
+    for (let pages = 1; ; pages += 1, page += 1) {
+      const { books } = await discoverOnStoryGraph({ moods: wantMoods.value, paces: wantPaces.value, genres: wantGenre.value ? [wantGenre.value] : [], page, length: wantLength.value, type: wantType.value, skipSeries: skipSeries.value, skipToRead: skipToRead.value });
+      const seen = new Set(first ? [] : moodResults.value.map(book => book.id));
+      const fresh = books.filter(book => !seen.has(book.id));
+      await vetWithHardcover(fresh);
+      moodResults.value = first ? fresh : [...moodResults.value, ...fresh];
+      first = false;
+      moodPage.value = page;
+      moodEnd.value = !books.length;
+      if (!topics || moodEnd.value) break;
+      scan.value = { stop: scan.value?.stop || false };
+      await loadNotes();
+      if (matching.value >= target || pages >= MAX_PAGES || scan.value.stop) break;
+    }
     if (!moodResults.value.length) moodProblem.value = 'StoryGraph has nothing with all of those. Try fewer moods.';
+    else if (topics && !matching.value) moodProblem.value = `None of the ${moodResults.value.length} books checked fit those topics.${moodEnd.value ? '' : ' Look further, or try fewer topics.'}`;
+  } catch (error) { moodProblem.value = error.message; if (!more) moodResults.value = []; }
+  finally { busy.value = false; scan.value = null; }
+}
+// Hardcover does the whole search: moods, genre, length and topics at once.
+const hcFound = ref(0);
+async function findOnHardcover(more, busy) {
+  const page = more ? moodPage.value + 1 : 1;
+  const picks = Object.entries(topicPicks.value);
+  softMoods.value = false;
+  if (likeItem.value) return findLike(busy);
+  try {
+    const { books, found, more: hasMore, soft } = await discoverOnHardcover({
+      about: about.value.trim(),
+      subjects: subjects.value,
+      subjectsAny: subjectsAny.value,
+      sort: sortBy.value,
+      moods: wantMoods.value,
+      genres: [wantGenre.value, wantType.value === 'nonfiction' ? 'Nonfiction' : ''].filter(Boolean),
+      with: picks.filter(([, how]) => how === 'with').map(([topic]) => topic),
+      without: picks.filter(([, how]) => how === 'without').map(([topic]) => topic),
+      any: topicAny.value,
+      length: wantLength.value,
+      page,
+    });
+    const owned = new Set(toRead.value.map(book => simpleTitle(book.title)));
+    const shown = books.filter(book => (!skipSeries.value || !book.series) && (!skipToRead.value || !owned.has(simpleTitle(book.title))));
+    notes.value = { ...notes.value, ...Object.fromEntries(shown.map(book => [book.id, { lot: book.warnings, some: [], from: 'Hardcover' }])) };
+    const seen = new Set(more ? moodResults.value.map(book => book.id) : []);
+    const fresh = shown.filter(book => !seen.has(book.id)).map(book => ({ ...book, fromHardcover: true }));
+    moodResults.value = more ? [...moodResults.value, ...fresh] : fresh;
+    viaHardcover.value = true;
+    hcFound.value = found;
+    moodPage.value = page;
+    moodEnd.value = !hasMore;
+    softMoods.value = Boolean(soft);
+    if (!moodResults.value.length) moodProblem.value = found ? 'Everything found was left out by the series or To-Read switches.' : 'Nothing on Hardcover has all of those. Try fewer moods or topics, or switch “Books with” to any.';
   } catch (error) { moodProblem.value = error.message; if (!more) moodResults.value = []; }
   finally { busy.value = false; }
 }
+// Books like one on your shelf; moods and topics picked still filter them here.
+async function findLike(busy) {
+  try {
+    const { books, title } = await likeOnHardcover(likeItem.value, sortBy.value);
+    likeTitle.value = title;
+    const asked = wantMoods.value;
+    const fits = book => (!asked.length || asked.every(mood => book.moods.includes(mood)))
+      && (!wantLength.value || (book.pages && (wantLength.value === 'short' ? book.pages < 300 : wantLength.value === 'mid' ? book.pages < 500 : book.pages >= 500)));
+    const shown = books.filter(fits);
+    notes.value = { ...notes.value, ...Object.fromEntries(shown.map(book => [book.id, { lot: book.warnings, some: [], from: 'Hardcover' }])) };
+    moodResults.value = shown.map(book => ({ ...book, fromHardcover: true }));
+    viaHardcover.value = true;
+    hcFound.value = shown.length;
+    moodPage.value = 1;
+    moodEnd.value = true;
+    if (!shown.length) moodProblem.value = books.length ? `Found ${books.length} books like it, but none with those moods or that length.` : 'Hardcover has no books listed as like this one yet.';
+  } catch (error) { moodProblem.value = error.message; moodResults.value = []; }
+  finally { busy.value = false; }
+}
+const checked = computed(() => sgBooks.value.filter(book => book.id in notes.value).length);
 function findCopies(book) {
   mode.value = 'search';
   query.value = `${book.title} ${book.authors?.[0] || ''}`.trim();
@@ -105,7 +311,7 @@ function findCopies(book) {
 }
 async function want(book) {
   wanted.value = { ...wanted.value, [book.id]: 'adding' };
-  try { await wantOnStoryGraph(book.id); wanted.value = { ...wanted.value, [book.id]: 'done' }; }
+  try { await (book.fromHardcover ? wantBookOnStoryGraph(book) : wantOnStoryGraph(book.id)); wanted.value = { ...wanted.value, [book.id]: 'done' }; }
   catch (error) { wanted.value = { ...wanted.value, [book.id]: '' }; moodProblem.value = error.message; }
 }
 // A result with no cover borrows StoryGraph's when it is plainly the same book.
@@ -116,6 +322,7 @@ function coverFor(result) {
 }
 async function loadPeek(q) {
   peek.value = null;
+  openNotes.value = { ...openNotes.value, peek: false };
   if (!sgReady.value || kind.value === 'comics') return;
   try { const { book } = await peekStoryGraph(q); if (query.value.trim() === q) peek.value = book; } catch { /* no card */ }
 }
@@ -277,7 +484,14 @@ async function pollDownloads() {
 function startPolling() { if (!poller) poller = setInterval(pollDownloads, 1200); pollDownloads(); }
 function stopPolling() { clearInterval(poller); poller = null; }
 
-onMounted(() => { loadStoryGraph().then(() => { if (query.value) loadPeek(query.value.trim()); }); if (query.value) search(); loadStatus(); loadPublications(); loadTelegram(); startPolling(); });
+onMounted(() => {
+  if (props.like) {
+    mode.value = 'mood';
+    likeItem.value = props.like;
+    hcReady.value = true; // asked for by the book page; the server says if there is no key
+    findByMood();
+  }
+  loadStoryGraph().then(() => { if (query.value) loadPeek(query.value.trim()); }); if (query.value) search(); loadStatus(); loadPublications(); loadTelegram(); startPolling(); });
 onBeforeUnmount(stopPolling);
 </script>
 
@@ -291,7 +505,33 @@ onBeforeUnmount(stopPolling);
       </div>
 
       <section v-if="mode === 'mood'" class="by-mood" aria-label="Find books by mood, from StoryGraph">
-        <p class="k-muted">Pick how you want the book to feel. StoryGraph finds books its readers describe that way; then find a copy here.</p>
+        <p class="k-muted">{{ hcReady ? 'Start from a book you liked, or say what it should be about and how it should feel. Results are ranked by what is on your shelf.' : 'Pick how you want the book to feel. StoryGraph finds books its readers describe that way; then find a copy here.' }}</p>
+        <template v-if="hcReady">
+          <div class="choice">
+            <label class="label" for="like-book">Like</label>
+            <select id="like-book" v-model="likeItem" class="k-input like-book"><option value="">Any book</option><option v-for="item in likeChoices" :key="item.id" :value="item.id">{{ item.title }}</option></select>
+            <span v-if="likeItem" class="k-muted small">Readers of it also liked these. Moods, length and topics below narrow them; the rest is ignored.</span>
+          </div>
+          <template v-if="!likeItem">
+            <div class="choice">
+              <label class="label" for="about-words">About</label>
+              <input id="about-words" v-model="about" type="search" class="k-input about" placeholder="pandemic, survival, small town…" @keydown.enter.prevent="findByMood()">
+            </div>
+            <div class="choice subjects" role="group" aria-label="Subjects">
+              <span class="label">Subjects</span>
+              <button v-for="subject in subjects" :key="`s${subject}`" type="button" class="chip" aria-pressed="true" :aria-label="`Remove ${subject}`" @click="dropSubject(subject)">{{ subject }} <span aria-hidden="true">×</span></button>
+              <button v-for="subject in shelfSubjects.filter(entry => !subjects.includes(entry.name))" :key="subject.name" type="button" class="chip" aria-pressed="false" title="On your shelf" @click="flipSubject(subject.name)">{{ subject.name }}</button>
+              <form class="add-subject" @submit.prevent="addSubject()">
+                <input v-model="subjectInput" list="subject-list" class="k-input find-topic" placeholder="Zombies, Horror…" aria-label="Add a subject">
+                <datalist id="subject-list"><option v-for="subject in subjectList" :key="subject.name" :value="subject.name" /></datalist>
+              </form>
+              <template v-if="subjects.length > 1">
+                <button type="button" class="chip" :aria-pressed="!subjectsAny" @click="subjectsAny = false">all of them</button>
+                <button type="button" class="chip" :aria-pressed="subjectsAny" @click="subjectsAny = true">any of them</button>
+              </template>
+            </div>
+          </template>
+        </template>
         <div class="choice"><span class="label">Mood</span><button v-for="mood in sgChoices.moods" :key="mood" type="button" class="chip" :aria-pressed="wantMoods.includes(mood)" @click="flip('wantMoods', mood)">{{ mood }}</button></div>
         <div class="choice"><span class="label">Pace</span><button v-for="pace in sgChoices.paces" :key="pace" type="button" class="chip" :aria-pressed="wantPaces.includes(pace)" @click="flip('wantPaces', pace)">{{ pace }}</button></div>
         <div class="choice">
@@ -302,24 +542,61 @@ onBeforeUnmount(stopPolling);
           <label class="label" for="mood-type">Kind</label>
           <select id="mood-type" v-model="wantType" class="k-input genre"><option value="">Both</option><option value="fiction">Fiction</option><option value="nonfiction">Nonfiction</option></select>
         </div>
+        <div v-if="topicChoices.total" class="choice topics" role="group" aria-label="What is in it. Each topic goes on, then off as without, then clears.">
+          <span class="label">What’s in it</span>
+          <input v-model="topicFind" type="search" class="k-input find-topic" placeholder="Find a topic" aria-label="Find a topic">
+          <button v-for="topic in topicChoices.picked" :key="`p${topic}`" type="button" class="chip" :class="topicPicks[topic]" aria-pressed="true" @click="cycleTopic(topic)">{{ topicLabel(topic) }}</button>
+          <span v-if="topicChoices.picked.length && topicChoices.list.length" class="sep" aria-hidden="true">·</span>
+          <button v-for="topic in topicChoices.list" :key="topic" type="button" class="chip" :class="{ elsewhere: !topicCounts[topic] }" aria-pressed="false" :title="topicCounts[topic] ? `${topicCounts[topic]} of these books` : 'From your shelf'" @click="cycleTopic(topic)">{{ topicLabel(topic) }}</button>
+          <span v-if="topicFind && !topicChoices.list.length" class="k-muted small">No topic like that yet</span>
+          <button v-if="!topicFind && topicChoices.total > TOPICS_SHOWN" type="button" class="clear" @click="allTopics = !allTopics">{{ allTopics ? 'Fewer' : `All ${topicChoices.total}` }}</button>
+          <button v-if="topicChoices.picked.length" type="button" class="clear" @click="topicPicks = {}">Clear</button>
+        </div>
+        <div v-if="Object.values(topicPicks).filter(how => how === 'with').length > 1" class="choice">
+          <span class="label">Books with</span>
+          <button type="button" class="chip" :aria-pressed="!topicAny" @click="topicAny = false">all of them</button>
+          <button type="button" class="chip" :aria-pressed="topicAny" @click="topicAny = true">any of them</button>
+        </div>
         <div class="choice">
           <label class="tick"><input v-model="skipSeries" type="checkbox"> Leave out books in a series</label>
           <label class="tick"><input v-model="skipToRead" type="checkbox"> Leave out my To-Read pile</label>
-          <KButton variant="primary" :working="moodBusy" :disabled="!anyFilter" @click="findByMood()">{{ moodBusy ? 'Looking. StoryGraph is slow, about ten seconds' : 'Find books' }}</KButton>
+          <template v-if="hcReady && !(wantPaces.length && !likeItem)">
+            <label class="label" for="sort-by">Order</label>
+            <select id="sort-by" v-model="sortBy" class="k-input genre"><option v-for="[value, label] in SORTS" :key="value" :value="value">{{ label }}</option></select>
+          </template>
+          <KButton variant="primary" :working="moodBusy" :disabled="!anyFilter" @click="findByMood()">{{ moodBusy ? (scan ? 'Looking through StoryGraph' : 'Looking. StoryGraph is slow, about ten seconds') : 'Find books' }}</KButton>
         </div>
         <p v-if="moodProblem" class="k-alarm" role="alert">{{ moodProblem }}</p>
+        <p v-if="hcReady" class="k-muted small">{{ wantPaces.length ? 'Pace is StoryGraph’s alone, so this search runs there; Hardcover checks what’s in each page of books.' : 'Searching Hardcover: moods, genre, length and what’s in it, all at once.' }}</p>
+        <p v-if="viaHardcover && moodResults.length && !moodBusy" class="k-muted small">
+          <template v-if="likeItem && likeTitle">{{ hcFound }} books readers of {{ likeTitle }} also liked, {{ SORTS.find(([value]) => value === sortBy)[1].toLowerCase() }}.</template>
+          <template v-else>{{ hcFound.toLocaleString() }} books on Hardcover fit; showing {{ SORTS.find(([value]) => value === sortBy)[1].toLowerCase() }}.</template>
+          <template v-if="softMoods"> Few had all those moods, so the moods rank them instead of ruling books out.</template>
+        </p>
+        <p v-if="scan" class="k-muted" role="status">Checking what’s in each book: {{ checked }} of {{ sgBooks.length }} checked, {{ matching }} fit. <button type="button" class="clear" @click="scan.stop = true">{{ scan.stop ? 'Stopping after this page' : 'Stop here' }}</button></p>
+        <p v-if="Object.keys(topicPicks).length && sgBooks.length && !scan" class="k-muted small">
+          {{ matching }} of {{ sgBooks.length }} books fit your topics<template v-if="checked < sgBooks.length">, {{ sgBooks.length - checked }} still being checked</template>.
+          <button v-if="hiddenByTopics" type="button" class="clear" @click="showHidden = !showHidden">{{ showHidden ? 'Hide the rest' : `Show the other ${hiddenByTopics}` }}</button>
+        </p>
         <h2 v-if="!moodResults.length && (popular.length || popularBusy)" class="pile-title">Popular on StoryGraph this week</h2>
         <p v-if="!moodResults.length && popularBusy" class="k-muted" role="status">Loading what is popular. About ten seconds.</p>
         <p v-else-if="!moodResults.length && popular.length" class="k-muted">The ones in your moods come first.</p>
         <ul v-if="listed.length" class="results">
-          <li v-for="book in listed" :key="book.id">
+          <li v-for="book in listed" :key="book.id" :class="{ unfit: showHidden && !fitsTopics(book) }">
             <span class="thumb"><KBookCover :src="book.coverUrl" thumb /></span>
             <div class="what">
               <h2><a class="k-book-title" :href="book.url" target="_blank" rel="noopener">{{ book.title }}</a></h2>
               <p>{{ authorsLine(book) }}</p>
-              <p class="sg-chips"><span v-for="mood in book.moods" :key="mood">{{ mood }}</span><span v-if="book.pace" class="pace">{{ book.pace }}-paced</span><span v-for="tag in book.tags.filter(tag => !/^(non-?)?fiction$/i.test(tag)).slice(0, 3)" :key="tag" class="tag">{{ tag }}</span></p>
+              <p class="sg-chips"><span v-for="mood in book.moods.slice(0, 4)" :key="mood">{{ mood }}</span><span v-if="book.pace" class="pace">{{ book.pace }}-paced</span><span v-for="tag in book.tags.filter(tag => !/^(non-?)?fiction$/i.test(tag)).slice(0, 3)" :key="tag" class="tag">{{ tag }}</span></p>
               <p class="k-data k-muted">{{ [book.year, book.pages && `${book.pages} pages`].filter(Boolean).join(' · ') }}</p>
-              <p v-if="book.why && !moodResults.length" class="k-muted small">{{ book.why }}</p>
+              <p v-if="showHidden && !fitsTopics(book)" class="k-alarm small">{{ whyHidden(book) }}</p>
+              <p v-if="book.why" class="k-muted small why">{{ book.why }}</p>
+              <p v-if="notes[book.id]?.lot.length || notes[book.id]?.some.length" class="notes">
+                <span v-for="topic in openNotes[book.id] ? notes[book.id].lot : notes[book.id].lot.slice(0, 8)" :key="`l${topic}`" class="lot">{{ topic }}</span>
+                <span v-for="topic in openNotes[book.id] ? notes[book.id].some : notes[book.id].some.slice(0, 5)" :key="`s${topic}`">{{ topic }}</span>
+                <button v-if="!openNotes[book.id] && notes[book.id].lot.length + notes[book.id].some.length > 13" type="button" class="more-notes" @click="openNotes = { ...openNotes, [book.id]: true }">+{{ notes[book.id].lot.length + notes[book.id].some.length - Math.min(8, notes[book.id].lot.length) - Math.min(5, notes[book.id].some.length) }} more</button>
+              </p>
+              <p v-else-if="!(book.id in notes)" class="k-muted small">Checking what’s in it</p>
             </div>
             <div class="add stack">
               <p v-if="book.owned" class="k-muted">On your shelf</p>
@@ -328,7 +605,7 @@ onBeforeUnmount(stopPolling);
             </div>
           </li>
         </ul>
-        <KButton v-if="moodResults.length && !moodEnd" class="more" variant="ghost" :working="moreBusy" @click="findByMood(true)">{{ moreBusy ? 'Looking' : 'More books' }}</KButton>
+        <KButton v-if="moodResults.length && !moodEnd" class="more" variant="ghost" :working="moreBusy" @click="findByMood(true)">{{ moreBusy ? 'Looking' : (Object.keys(topicPicks).length ? 'Look further' : 'More books') }}</KButton>
         <template v-if="toRead.length && !moodResults.length">
           <h2 class="pile-title">Your To-Read pile on StoryGraph</h2>
           <ul class="results">
@@ -363,7 +640,12 @@ onBeforeUnmount(stopPolling);
           <p class="k-book-title">{{ peek.title }}<span v-if="peek.series" class="k-muted"> · {{ peek.series }}{{ peek.seriesIndex ? ` #${peek.seriesIndex}` : '' }}</span></p>
           <p class="small">{{ authorsLine(peek) }}<span v-if="peek.rating"> · {{ peek.rating.toFixed(2) }} stars<span v-if="peek.reviews" class="k-muted"> from {{ peek.reviews.toLocaleString() }}</span></span><span v-if="peek.pages"> · {{ peek.pages }} pages</span></p>
           <p class="sg-chips"><span v-for="entry in peek.moods" :key="entry.mood">{{ entry.mood }} {{ entry.percent }}%</span><span v-if="peek.pace" class="pace">{{ peek.pace }}-paced</span><span v-for="tag in peek.tags.slice(0, 3)" :key="tag" class="tag">{{ tag }}</span></p>
-          <p v-if="peek.warnings.length" class="k-muted small">A lot of: {{ peek.warnings.join(', ') }}</p>
+          <p v-if="peek.lot?.length || peek.some?.length" class="notes">
+            <span class="k-muted">What’s in it</span>
+            <span v-for="topic in openNotes.peek ? peek.lot : peek.lot.slice(0, 10)" :key="`l${topic}`" class="lot">{{ topic }}</span>
+            <span v-for="topic in openNotes.peek ? peek.some : peek.some.slice(0, 6)" :key="`s${topic}`">{{ topic }}</span>
+            <button v-if="!openNotes.peek && peek.lot.length + peek.some.length > 16" type="button" class="more-notes" @click="openNotes = { ...openNotes, peek: true }">+{{ peek.lot.length + peek.some.length - Math.min(10, peek.lot.length) - Math.min(6, peek.some.length) }} more</button>
+          </p>
           <a :href="peek.url" target="_blank" rel="noopener" class="small">Open on StoryGraph</a>
         </div>
       </aside>
@@ -397,6 +679,7 @@ onBeforeUnmount(stopPolling);
 </template>
 
 <style scoped>
+.results li.unfit { opacity: 0.55; }
 .modes { display: inline-flex; gap: 4px; margin-top: 14px; padding: 3px; border: 1px solid var(--k-line); border-radius: 999px; }
 .mode { border: 0; background: none; border-radius: 999px; padding: 6px 14px; font-size: 14px; font-weight: 600; }
 .mode[aria-selected="true"] { background: var(--k-ink); color: var(--k-screen); }
@@ -409,6 +692,21 @@ onBeforeUnmount(stopPolling);
 .tick { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
 .tick input { accent-color: var(--k-ink); }
 .choice .k-button { margin-left: auto; }
+.notes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; font-size: 12px; }
+.notes span { padding: 1px 7px; border: 1px solid var(--k-line); border-radius: 6px; color: var(--k-mid); }
+.notes .lot { border-color: var(--k-mid); color: var(--k-ink); }
+.notes .k-muted { padding: 0 4px 0 0; border: 0; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; font-size: 11px; }
+.topics .chip.elsewhere:not([aria-pressed="true"]) { border-style: dashed; color: var(--k-mid); }
+.more-notes { padding: 1px 6px; border: 0; background: none; color: var(--k-mid); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
+.topics .chip.without { border-color: var(--k-ink); background: none; color: var(--k-ink); text-decoration: line-through; }
+.like-book { max-width: 340px; }
+.about { width: 320px; }
+.subjects .add-subject { display: inline-flex; }
+.why { margin-top: 2px; }
+.topics .find-topic, .subjects .find-topic { width: 150px; padding: 4px 8px; font-size: 13px; }
+.topics .sep { color: var(--k-mid); }
+.clear { padding: 4px 6px; border: 0; background: none; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
+.topics .clear { padding: 4px 6px; border: 0; background: none; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .sg-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .sg-chips span { padding: 1px 8px; border-radius: 99px; background: var(--k-line); font-size: 12px; text-transform: capitalize; }
 .sg-chips .pace { background: none; border: 1px solid var(--k-line); }

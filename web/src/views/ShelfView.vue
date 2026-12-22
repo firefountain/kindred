@@ -67,12 +67,19 @@ const topicChoices = computed(() => {
   for (const item of props.items.filter(inKind)) for (const topic of topicsOf(item)) counts[topic] = (counts[topic] || 0) + 1;
   return Object.entries(counts).sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0])).map(([topic]) => topic);
 });
-const TOPICS_SHOWN = 12;
+const TOPICS_SHOWN = 16;
 const allTopics = ref(false);
+const topicFind = ref('');
+const topicAny = ref(false);
+const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+// Your picks first, then A to Z: the most common ones, or all, or what you typed.
+const pickedTopics = computed(() => Object.keys(topics.value).sort(byName));
 const shownTopics = computed(() => {
-  const picked = Object.keys(topics.value);
-  const list = allTopics.value ? topicChoices.value : topicChoices.value.slice(0, TOPICS_SHOWN);
-  return [...list, ...picked.filter(topic => !list.includes(topic))];
+  const find = topicFind.value.trim().toLowerCase();
+  let rest = topicChoices.value.filter(topic => !(topic in topics.value));
+  if (find) rest = rest.filter(topic => topic.toLowerCase().includes(find));
+  else if (!allTopics.value) rest = rest.slice(0, TOPICS_SHOWN);
+  return rest.sort(byName);
 });
 const cycleTopic = topic => {
   const next = { ...topics.value };
@@ -85,6 +92,7 @@ const cycleTopic = topic => {
 const topicFilter = computed(() => ({
   with: Object.keys(topics.value).filter(topic => topics.value[topic] === 'with'),
   without: Object.keys(topics.value).filter(topic => topics.value[topic] === 'without'),
+  any: topicAny.value,
 }));
 const topicLabel = topic => (topics.value[topic] === 'without' ? `no ${topic.toLowerCase()}` : topic.toLowerCase());
 const moodOn = computed(() => moods.value.length || paces.value.length || short.value || story.value.length || Object.keys(topics.value).length);
@@ -151,10 +159,19 @@ function where(item) {
           <button v-if="moodOn" type="button" class="clear" @click="clearMoods">Clear</button>
           <KButton v-if="toFill.length && !sending" class="fill" @click="pickToFill">Pick {{ toFill.length === 1 ? 'it' : `these ${toFill.length}` }} for the Kindle</KButton>
         </div>
-        <div v-if="topicChoices.length" class="moods topics" role="group" aria-label="Filter by what is in the books, from StoryGraph. Each topic goes on, then off as without, then clears.">
+        <div v-if="topicChoices.length" class="moods topics" role="group" aria-label="Filter by what is in the books, from StoryGraph, Hardcover and DoesTheDogDie. Each topic goes on, then off as without, then clears.">
           <span class="k-muted">What’s in it</span>
-          <button v-for="topic in shownTopics" :key="topic" type="button" class="chip" :class="topics[topic]" :aria-pressed="Boolean(topics[topic])" :title="topics[topic] === 'with' ? 'Click again for books without it' : ''" @click="cycleTopic(topic)">{{ topicLabel(topic) }}</button>
-          <button v-if="topicChoices.length > TOPICS_SHOWN" type="button" class="clear" @click="allTopics = !allTopics">{{ allTopics ? 'Fewer' : `All ${topicChoices.length}` }}</button>
+          <input v-model="topicFind" type="search" class="k-input find-topic" placeholder="Find a topic" aria-label="Find a topic">
+          <button v-for="topic in pickedTopics" :key="`p${topic}`" type="button" class="chip" :class="topics[topic]" aria-pressed="true" :title="topics[topic] === 'with' ? 'Click again for books without it' : ''" @click="cycleTopic(topic)">{{ topicLabel(topic) }}</button>
+          <span v-if="pickedTopics.length && shownTopics.length" class="k-muted" aria-hidden="true">·</span>
+          <button v-for="topic in shownTopics" :key="topic" type="button" class="chip" aria-pressed="false" @click="cycleTopic(topic)">{{ topicLabel(topic) }}</button>
+          <span v-if="topicFind && !shownTopics.length" class="k-muted">No topic like that</span>
+          <button v-if="!topicFind && topicChoices.length > TOPICS_SHOWN" type="button" class="clear" @click="allTopics = !allTopics">{{ allTopics ? 'Fewer' : `All ${topicChoices.length}` }}</button>
+          <template v-if="topicFilter.with.length > 1">
+            <span class="k-muted gap">Books with</span>
+            <button type="button" class="chip" :aria-pressed="!topicAny" @click="topicAny = false">all of them</button>
+            <button type="button" class="chip" :aria-pressed="topicAny" @click="topicAny = true">any of them</button>
+          </template>
         </div>
       </div>
 
@@ -218,6 +235,7 @@ function where(item) {
 .moods { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; font-size: 13px; }
 .moods .gap { margin-left: 10px; }
 .moods .fill { margin-left: auto; }
+.topics .find-topic { width: 150px; padding: 4px 8px; font-size: 13px; }
 .topics .chip.without { border-color: var(--k-ink); background: none; color: var(--k-ink); text-decoration: line-through; text-decoration-thickness: 1px; }
 .chip { padding: 4px 11px; border: 1px solid var(--k-line); border-radius: 99px; background: none; font-size: 13px; text-transform: capitalize; }
 .chip[aria-pressed="true"] { border-color: var(--k-ink); background: var(--k-ink); color: var(--k-screen); }

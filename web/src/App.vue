@@ -104,6 +104,13 @@ async function show(next) {
   view.value = next;
   window.scrollTo(0, 0);
 }
+const storeLike = ref(''); // a shelf book whose look-alikes the Store finds as it opens
+async function likeInStore(itemId) {
+  storeLike.value = itemId;
+  await show('store');
+  await nextTick();
+  storeLike.value = '';
+}
 async function findInStore(query) {
   storeQuery.value = query;
   await show('store');
@@ -425,8 +432,9 @@ onBeforeUnmount(() => window.removeEventListener('popstate', onHistoryBack));
     @delete-from-kindle="deleteFromKindle([openKindleCopy])"
     @delete-from-shelf="deleteFromShelf([saved])"
     @store="findInStore"
+    @like="likeInStore"
   />
-  <StoreView v-else-if="view === 'store'" :shelf-items="items" :find="storeQuery" @arrived="reloadShelf" @settings="show('settings')" />
+  <StoreView v-else-if="view === 'store'" :shelf-items="items" :find="storeQuery" :like="storeLike" @arrived="reloadShelf" @settings="show('settings')" />
   <ForYouView v-else-if="view === 'foryou'" @store="findInStore" @settings="show('settings')" />
   <ReadingView v-else-if="view === 'reading'" :scanning="scanning" :kindle-status="kindleStatus" @open="openReading" @scan="scanKindle" @shelf="show('shelf')" />
   <SettingsView v-else-if="view === 'settings'" />

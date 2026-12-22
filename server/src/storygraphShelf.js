@@ -579,6 +579,32 @@ export function createStoryGraphShelf({ store, reading, provider, owned = () => 
       .map(({ book, fit }) => ({ ...book, why: fit.shared.length ? `Popular this week, and ${fit.shared.join(', ')}` : 'Popular this week' }));
   }
 
+  /** What is in each book, for Store results. Cached a month; asked one at a time. */
+  const notesQueue = { running: Promise.resolve() };
+  async function notesFor(ids = []) {
+    const sg = provider();
+    if (!sg) return {};
+    const out = {};
+    const wanted = [...new Set(ids)].filter(id => /^[a-f0-9-]{36}$/i.test(id)).slice(0, 12);
+    // Own copies already know.
+    for (const { item } of books()) if (wanted.includes(item.storygraphId) && item.storygraph?.warnings) out[item.storygraphId] = item.storygraph.warnings;
+    const job = notesQueue.running.then(async () => {
+      for (const id of wanted.filter(entry => !out[entry])) {
+        const fresh = !cache?.get(`notes:${id}`);
+        out[id] = await cached(`notes:${id}`, 30 * DAY, () => sg.contentNotes(id)).catch(() => null);
+        if (fresh) await pause(gapMs);
+      }
+    });
+    notesQueue.running = job.catch(() => {});
+    await job;
+    const short = notes => {
+      if (!notes) return null;
+      const lot = (notes.graphic || []).map(entry => entry.name);
+      return { lot, some: (notes.moderate || []).map(entry => entry.name).filter(name => !lot.includes(name)) };
+    };
+    return Object.fromEntries(Object.entries(out).filter(([, notes]) => notes).map(([id, notes]) => [id, short(notes)]));
+  }
+
   /** A first page for the Kindle copy: what StoryGraph readers say about it. */
   async function cardFor(item) {
     if (!item?.storygraph) return null;
@@ -590,5 +616,5 @@ export function createStoryGraphShelf({ store, reading, provider, owned = () => 
     return { moods, pace, lot, some, rating: item.storygraph.rating || null, line: line?.personal || line?.general || '', series: item.series ? `${item.series}${item.seriesIndex ? ` #${item.seriesIndex}` : ''}` : '' };
   }
 
-  return { stalled, hold, challenge, setGoal, setMyTags, setFavorite, fromYourAuthors, popular, cardFor, upNext, setUpNext, preview, seriesGaps, stats, review, skipReview, toRate, fill, sync, taste, forYou, discover, similarFor, findBook: item => findBook(provider(), item), status: () => structuredClone(state) };
+  return { notesFor, stalled, hold, challenge, setGoal, setMyTags, setFavorite, fromYourAuthors, popular, cardFor, upNext, setUpNext, preview, seriesGaps, stats, review, skipReview, toRate, fill, sync, taste, forYou, discover, similarFor, findBook: item => findBook(provider(), item), status: () => structuredClone(state) };
 }
