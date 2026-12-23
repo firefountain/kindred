@@ -163,8 +163,13 @@ export function createApp(options = {}) {
     cache: createDiskCache(path.join(DATA_DIR, 'cache', 'more-sources'), { maxBytes: 10 * 1024 * 1024 }),
   });
   // The catalogue fills on its own, soon after start and after a key is saved; it resumes where it stopped.
-  const buildCatalogue = delay => { const timer = setTimeout(() => catalogue.build().catch(() => {}), delay); timer.unref?.(); };
-  if (!options.catalogue && !options.dataDir) buildCatalogue(20_000);
+  const buildCatalogue = delay => { const timer = setTimeout(() => catalogue.revive().catch(() => {}), delay); timer.unref?.(); };
+  if (!options.catalogue && !options.dataDir) {
+    buildCatalogue(20_000);
+    // Every few minutes: start it again if it stopped, or if it got stuck (after the computer slept, say).
+    const keepGoing = setInterval(() => catalogue.revive().catch(() => {}), 5 * 60_000);
+    keepGoing.unref?.();
+  }
   let moreTimer = null;
   settings.metadata.onChange(() => {
     if (!options.catalogue) buildCatalogue(5000);

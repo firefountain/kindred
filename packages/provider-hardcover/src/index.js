@@ -62,8 +62,9 @@ const LENGTHS = { short: 'pages:<300', mid: 'pages:[300..499]', long: 'pages:>=5
  * A Typesense filter. `with` topics must all be there (any one with `any`),
  * `without` topics none; topics are looked for in warnings and tags alike.
  */
-export function filterFor({ moods = [], genres = [], subjects = [], subjectsAny = false, with: wanted = [], without = [], any = false, length = '', titles = [], ids = [] } = {}) {
+export function filterFor({ moods = [], genres = [], subjects = [], subjectsAny = false, with: wanted = [], without = [], any = false, length = '', titles = [], ids = [], minReaders = 0 } = {}) {
   const parts = [];
+  if (minReaders > 0) parts.push(`users_count:>=${Math.floor(minReaders)}`);
   for (const mood of moods) parts.push(`moods:=${quoted([mood])}`);
   for (const genre of genres) parts.push(`genres:=${quoted([genre])}`);
   // A subject is a genre or a tag: "Zombies", "Post-apocalyptic", "Survival".

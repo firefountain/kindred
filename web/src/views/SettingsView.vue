@@ -114,8 +114,11 @@ const catalogueLine = computed(() => {
   const count = number => number.toLocaleString();
   if (!value.books) return value.running ? 'Starting Kindred’s own catalogue.' : 'Kindred’s own catalogue starts filling shortly.';
   const share = `${count(value.indexed)} books searchable by meaning`;
-  if (value.running) return `${share}; filling in the background (${count(value.books)} of ${count(value.target)}).`;
-  if (value.error) return `${share}. Paused: ${value.error}`;
+  const goal = `every Hardcover book with ${value.minReaders}+ readers, about ${count(value.goal)}`;
+  if (value.phase === 'waiting') return `${share}. Waiting for Hardcover or the network; it carries on by itself.`;
+  if (value.running) return `${share}; filling in the background toward ${goal}.`;
+  if (value.error) return `${share}. Paused: ${value.error}. It tries again in a few minutes.`;
+  if (value.done) return `${share}, on this computer: ${goal}. New ones are looked for every week.`;
   return `${share}, on this computer.`;
 });
 const startHardcoverSync = () => run('hardcover-sync', async () => { hcSync.value = await syncHardcover(); });
