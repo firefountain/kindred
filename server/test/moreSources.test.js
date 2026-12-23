@@ -211,3 +211,28 @@ test('Talpa books are found on Hardcover by ISBN, kept unless ruled out, and lea
   assert.deepEqual(answer.books[0].sources, ['LibraryThing']);
   assert.equal(answer.talpa.remaining, 41);
 });
+
+test('a translation is found by its ISBN on Hardcover, then by the original title on DoesTheDogDie, and owns the original in searches', async () => {
+  const libraries = { lib_local: { id: 'lib_local', items: [{ id: 'w', title: 'Der Wüstenplanet', authors: ['Herbert  Frank'], isbn: '9783453317178', language: 'de' }] } };
+  const asked = [];
+  const sources = createMoreSources({
+    store: { read: () => ({ libraries }), updateItem: (_, id, patch) => Object.assign(libraries.lib_local.items[0], patch) },
+    keyFor: id => ({ hardcover: 'k', doesTheDogDie: 'd' }[id] || ''), pause: async () => {}, now: () => 1000,
+    makeHardcover: () => ({
+      find: async ({ isbn }) => (isbn === '9783453317178' ? { id: '312460', url: 'u', title: 'Dune', authors: ['Frank Herbert'], readers: 18000 } : null),
+      tags: async () => ({ moods: [], warnings: [], genres: [], tags: [] }),
+      discover: async () => ({ books: [{ id: '312460', title: 'Dune', authors: ['Frank Herbert'], genres: ['Science Fiction'], tags: [], warnings: [], moods: [], readers: 18000 }], found: 1 }),
+    }),
+    makeDdd: () => ({
+      find: async ({ title }) => { asked.push(title); return title === 'Dune' ? { id: '9', url: 'd' } : null; },
+      answers: async () => ({ yes: [], no: [] }),
+    }),
+  });
+  await sources.fill();
+  const item = libraries.lib_local.items[0];
+  assert.equal(item.hardcover.title, 'Dune');
+  assert.equal(item.ddd.id, '9');
+  assert.deepEqual(asked, ['Dune']);
+  const { books } = await sources.discover({ subjects: ['Science Fiction'] });
+  assert.equal(books[0].owned, true);
+});

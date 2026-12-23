@@ -11,6 +11,19 @@ const surname = name => {
   const flipped = /^[^,]+,\s*[^,]+$/.test(value) ? value.split(',')[0] : value.split(/\s+/).at(-1);
   return simple(flipped);
 };
+/**
+ * The same author, whichever way round the name is written: an ebook's details
+ * often say "Stephenson  Neal" or "Stephenson, Neal" for Neal Stephenson.
+ */
+export function sameAuthor(given, found) {
+  const words = name => simple(String(name || '').replace(',', ' ')).split(' ').filter(word => word.length > 1);
+  const a = words(given);
+  const b = words(found);
+  if (!a.length || !b.length) return false;
+  // Every part the shorter name has: "N. Stephenson" is Neal Stephenson, "Stephenson Neal" is too, "Neal Asher" is not.
+  const shared = a.filter(word => b.includes(word)).length;
+  return shared >= Math.min(2, a.length, b.length) && (a.includes(b.at(-1)) || b.includes(a.at(-1)) || a.includes(b[0]) && b.includes(a[0]));
+}
 // Some tags arrive as `- "violence"`.
 export const cleanTag = text => String(text || '').replace(/^[\s\-–"'“”]+|[\s"'“”]+$/g, '').trim();
 
@@ -88,13 +101,13 @@ export function filterFor({ moods = [], genres = [], subjects = [], subjectsAny 
 export function pickHit(books, { title, authors = [], isbn = '' }) {
   const wanted = simple(title);
   const short = simple(String(title || '').split(/[:(]/)[0]);
-  const author = surname(authors[0]);
+  const author = authors[0] || '';
   const score = book => {
     if (isbn && book.isbns.includes(String(isbn).replace(/[^\dX]/gi, ''))) return 100;
     const found = simple(book.title);
     const fit = found === wanted ? 3 : found === short ? 2 : found.startsWith(short) || short.startsWith(found) ? 1 : 0;
     if (!fit) return 0;
-    const byAuthor = !author || book.authors.some(name => surname(name) === author);
+    const byAuthor = !author || book.authors.some(name => sameAuthor(author, name));
     return byAuthor ? fit * 10 + Math.min(9, Math.log10(1 + book.readers)) : 0;
   };
   let best = null;
@@ -163,6 +176,13 @@ export function createHardcoverProvider({ token, fetchImpl = fetch, timeoutMs = 
     search,
     /** The book itself, by ISBN or by title and author. */
     async find({ title, authors = [], isbn = '' }) {
+      // The ISBN first: it finds a translation's original ("Der Wüstenplanet" is Dune), which no title search does.
+      const code = String(isbn || '').replace(/[^\dX]/gi, '');
+      if (code.length >= 10) {
+        const { books } = await search({ filter: `isbns:=[${code}]`, perPage: 5 });
+        const byIsbn = books.find(book => !authors[0] || book.authors.some(name => sameAuthor(authors[0], name)));
+        if (byIsbn) return byIsbn;
+      }
       const query = [String(title || '').split(':')[0], authors[0] ? String(authors[0]).split(',').reverse().join(' ') : ''].join(' ').trim();
       if (!query) return null;
       const { books } = await search({ query, perPage: 8 });

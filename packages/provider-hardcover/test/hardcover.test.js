@@ -49,3 +49,13 @@ test('a standard name is searched in every spelling', async () => {
   const filter = filterFor({ subjects: [['Post-Apocalyptic', 'post apocalyptic'], ['Zombies']], with: [['Gore', 'graphic gore']], without: [['Suicide', 'suicide attempt']] });
   assert.equal(filter, '(genres:=[`Post-Apocalyptic`,`post apocalyptic`] || tags:=[`Post-Apocalyptic`,`post apocalyptic`]) && (genres:=[`Zombies`] || tags:=[`Zombies`]) && (content_warnings:=[`Gore`,`graphic gore`] || tags:=[`Gore`,`graphic gore`]) && content_warnings:!=[`Suicide`,`suicide attempt`]');
 });
+
+test('an author is the same whichever way round the name is written', async () => {
+  const { sameAuthor } = await import('../src/index.js');
+  assert.ok(sameAuthor('Stephenson  Neal', 'Neal Stephenson'));
+  assert.ok(sameAuthor('Stephenson, Neal', 'Neal Stephenson'));
+  assert.ok(sameAuthor('N. Stephenson', 'Neal Stephenson'));
+  assert.ok(sameAuthor('J. R. R. Tolkien', 'J.R.R. Tolkien'));
+  assert.ok(!sameAuthor('Stephenson Neal', 'Neal Asher'));
+  assert.ok(!sameAuthor('Neal Stephenson', 'Frank Herbert'));
+});

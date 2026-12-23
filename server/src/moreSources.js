@@ -152,13 +152,17 @@ export function createMoreSources({ store, keyFor, searchStoryGraph = null, sear
     await pause(gapMs);
     const tags = await hc.tags(book.id);
     return {
-      id: book.id, url: book.url, rating: book.rating, ratingsCount: book.ratingsCount, readers: book.readers,
+      // The title it has on Hardcover: for a translation, the original's ("Dune" for "Der Wüstenplanet").
+      id: book.id, url: book.url, title: book.title, authors: book.authors, rating: book.rating, ratingsCount: book.ratingsCount, readers: book.readers,
       moods: tags.moods, warnings: tags.warnings, genres: tags.genres.slice(0, 12), tags: tags.tags.slice(0, 20),
     };
   }
 
-  async function dddFor(client, item) {
-    const found = await client.find({ title: item.title, year: yearOf(item) });
+  /** DoesTheDogDie knows books by their original title: a translation is looked up as the original first. */
+  async function dddFor(client, item, hardcover = item.hardcover) {
+    const original = hardcover?.title && bookKey(hardcover.title, []) !== bookKey(item.title, []) ? hardcover.title : '';
+    let found = original ? await client.find({ title: original, year: null }) : null;
+    if (!found) found = await client.find({ title: item.title, year: yearOf(item) });
     if (!found) return null;
     await pause(dddGapMs);
     const answers = await client.answers(found.id);
@@ -200,7 +204,7 @@ export function createMoreSources({ store, keyFor, searchStoryGraph = null, sear
           }
           if (dog && (asked || due(item.dddCheckedAt, item.ddd))) {
             try {
-              patch.ddd = await dddFor(dog, item);
+              patch.ddd = await dddFor(dog, item, patch.hardcover ?? item.hardcover);
               patch.dddCheckedAt = now();
               if (patch.ddd) state.foundDdd += 1;
             } catch (error) {
@@ -243,7 +247,9 @@ export function createMoreSources({ store, keyFor, searchStoryGraph = null, sear
     const active = new Set((mine.sources || []).map(item => item.id));
     return profileFrom(items, { moods: mine.moods || [], active });
   }
-  const have = () => new Set(books().map(({ item }) => bookKey(item.title, item.authors)));
+  // Books on your shelf, by their own title and, for a translation, the original's: "Dune" is owned when "Der Wüstenplanet" is.
+  const have = () => new Set(books().flatMap(({ item }) => [bookKey(item.title, item.authors),
+    ...(item.hardcover?.title ? [bookKey(item.hardcover.title, item.hardcover.authors?.length ? item.hardcover.authors : item.authors)] : [])]));
   const HC_PAGES = 2; // Hardcover hands out 25 at a time; Kindred ranks 50 at once.
 
   async function pool(hc, options, page) {
